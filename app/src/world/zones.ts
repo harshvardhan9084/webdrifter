@@ -1,8 +1,11 @@
 // Drift zones: skidpad, gymkhana, airport strip, circuit, figure-8.
 // Pure TS. Zones flatten terrain + add their own road segments + cone layouts.
+// The zone POSITIONS are rewritten at boot (placeZonesAlongPath) so every
+// playground sits beside the endless road — near, but never on top of it.
 
 import { RoadNetwork, Polyline } from './roads';
-import { hash2, mulberry32, smoothstep, clamp, TAU } from '../core/mathx';
+import { RoadPath } from './roadpath';
+import { mulberry32, smoothstep, TAU } from '../core/mathx';
 
 export type ZoneKind = 'skidpad' | 'gymkhana' | 'airport' | 'circuit' | 'figure8';
 
@@ -19,6 +22,7 @@ export interface ZoneDef {
   label: string;
 }
 
+// coordinates are placeholders — placeZonesAlongPath() overwrites them at boot
 export const ZONES: ZoneDef[] = [
   { kind: 'skidpad', name: 'skidpad', x: 220, z: 1050, r: 175, hw: 0, hh: 0, rot: 0, elev: 0, label: 'SKIDPAD' },
   { kind: 'gymkhana', name: 'gymkhana', x: -1150, z: 1750, r: 150, hw: 0, hh: 0, rot: 0, elev: 0, label: 'GYMKHANA' },
@@ -26,6 +30,44 @@ export const ZONES: ZoneDef[] = [
   { kind: 'circuit', name: 'circuit', x: 1500, z: -2400, r: 640, hw: 0, hh: 0, rot: 0, elev: 0, label: 'DRIFT CIRCUIT' },
   { kind: 'figure8', name: 'figure8', x: 3400, z: 900, r: 300, hw: 0, hh: 0, rot: 0, elev: 0, label: 'FIGURE-8' },
 ];
+
+// arc position along the endless road + lateral offset (left positive) per zone.
+// These are STARTING guesses — placeZonesAlongPath slides a zone down the road
+// until the wandering path stays clear of its footprint everywhere.
+const ZONE_ANCHORS: { idx: number; s: number; lat: number }[] = [
+  { idx: 0, s: 900, lat: 260 },    // skidpad, left
+  { idx: 1, s: 2200, lat: -240 },  // gymkhana, right
+  { idx: 2, s: 3800, lat: 270 },   // airport strip, parallel to the road, left
+  { idx: 3, s: 5600, lat: -830 },  // circuit, right (big loop, keep clearance)
+  { idx: 4, s: 7400, lat: 570 },   // figure-8, left
+];
+
+const ZONE_HORIZON = 3200; // check the road this far ahead for loop-backs
+
+/** Rewrite zone coordinates so each playground sits beside the endless road.
+    Must run BEFORE generateZoneRoads / generateCones / any terrain meshing. */
+export function placeZonesAlongPath(path: RoadPath): void {
+  for (const a of ZONE_ANCHORS) {
+    const z = ZONES[a.idx];
+    const extent = z.kind === 'airport' ? z.hh : z.r * (z.kind === 'circuit' ? 1.22 : 1);
+    // circuit/figure8 are ribbon loops (no flat disc) — still keep the road off them
+    const clear = extent + (z.kind === 'circuit' || z.kind === 'figure8' ? 55 : 95);
+    let s = a.s;
+    let px = 0, pz = 0, heading = 0;
+    for (let tries = 0; tries < 90; tries++) {
+      path.ensure(s + ZONE_HORIZON);
+      const p = path.pointAt(s);
+      const nx = -Math.sin(p.heading), nz = Math.cos(p.heading); // left normal
+      const x = p.x + nx * a.lat, zz = p.z + nz * a.lat;
+      px = x; pz = zz; heading = p.heading;
+      if (path.minDistGlobal(x, zz, 3) >= clear) break;
+      s += 170; // road loops too close here — try further down the road
+    }
+    z.x = px;
+    z.z = pz;
+    if (z.kind === 'airport') z.rot = heading; // airstrip aligned with the road
+  }
+}
 
 /** Distance to the flat region of a zone (<=0 means inside). */
 export function zoneDist(z: ZoneDef, x: number, xz: number): number {
@@ -136,7 +178,6 @@ export function generateZoneRoads(net: RoadNetwork, terrain: (x: number, z: numb
     pts[3] = bx; pts[4] = z.elev; pts[5] = bz;
     net.addPolyline({ pts, width: z.hh * 2, kind: 3 });
   }
-  net.build();
 }
 
 export interface ConeLayout { cones: Float32Array; barriers: Float32Array; }
@@ -229,24 +270,4 @@ export function zoneAt(x: number, z: number): ZoneDef | null {
     if (zoneDist(zd, x, z) <= 0) return zd;
   }
   return null;
-}
-
-/** Spawn: nearest road point to origin with heading. */
-export function findSpawn(net: RoadNetwork): { x: number; y: number; z: number; heading: number } {
-  const [d, y, , i] = net.query(0, 0);
-  void d;
-  if (i >= 0) {
-    const s = net.segs[i];
-    // heading along segment
-    let hx = s.bx - s.ax, hz = s.bz - s.az;
-    const l = Math.hypot(hx, hz) || 1;
-    hx /= l; hz /= l;
-    // point on segment nearest origin
-    const dx = s.bx - s.ax, dz = s.bz - s.az;
-    const len2 = dx * dx + dz * dz;
-    let t = len2 > 0 ? ((0 - s.ax) * dx + (0 - s.az) * dz) / len2 : 0;
-    t = clamp(t, 0, 1);
-    return { x: s.ax + dx * t, y: y + 0.5, z: s.az + dz * t, heading: Math.atan2(hz, hx) };
-  }
-  return { x: 0, y: 10, z: 0, heading: 0 };
 }

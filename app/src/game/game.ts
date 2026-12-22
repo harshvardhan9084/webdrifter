@@ -7,13 +7,14 @@ import { Input, InputState } from '../core/input';
 import { SettingsStore, isTouchDevice } from '../core/settings';
 import type { Settings } from '../core/settings';
 import { orient } from '../core/orient';
-import { clamp, damp, fmtTime, angleDiff, DEG } from '../core/mathx';
+import { clamp, damp, fmtTime, angleDiff } from '../core/mathx';
 import { World } from '../world/world';
-import { generateZoneRoads, findSpawn, ZONES } from '../world/zones';
+import { generateZoneRoads, ZONES } from '../world/zones';
 import { ChunkManager } from '../world/chunks';
 import { RoadMarkings } from '../world/markings';
 import { Props } from '../world/props';
 import { CarState, makeCar, stepCar, CarInput, CarTuning, DEFAULT_TUNING } from '../vehicle/carphys';
+import { computeAuto, makeAutoState } from '../vehicle/autopilot';
 import { buildCar, CarVisual } from '../render/carmodel';
 import { Sky } from '../render/sky';
 import { PostFX } from '../render/postfx';
@@ -43,7 +44,6 @@ export class Game {
   private fog: THREE.Fog;
   // world
   world: World;
-  pack: ReturnType<World['pack']>;
   chunks: ChunkManager;
   markings: RoadMarkings;
   props: Props;
@@ -88,7 +88,11 @@ export class Game {
   private time = 0;
   private dayTime: number;
   private touchDevice = isTouchDevice();
-  private mapSegs: number[] | null = null;
+  private odo = 0;              // session odometer (meters)
+  private roadHint = 0;         // path node hint for cheap nearest-road lookups
+  private autoHint = 0;         // autopilot's own path-node hint
+  private autoState = makeAutoState();
+  private stuckTimer = 0; // autopilot self-heal timer
   // driver assistance (auto steer / auto speed)
   private auto = { steer: 0, throttle: 0, brake: 0, active: false };
   private lastAutoMode = '';
@@ -115,14 +119,13 @@ export class Game {
     this.scene.fog = this.fog;
 
     // ---- world (heavy) ----
-    onBoot(0.1, 'GENERATING ROAD NETWORK');
+    onBoot(0.1, 'GENERATING THE ENDLESS ROAD');
     this.world = new World(77);
     onBoot(0.25, 'BUILDING DRIFT ZONES');
     generateZoneRoads(this.world.net, this.world.terrain, 55);
-    this.pack = this.world.pack();
 
     onBoot(0.45, 'STREAMING TERRAIN');
-    this.chunks = new ChunkManager(this.world, this.pack);
+    this.chunks = new ChunkManager(this.world);
     this.scene.add(this.chunks.group);
     this.markings = new RoadMarkings(this.world.net, (x, z) => {
       const o = { h: 0, surf: 0, roadW: 0, lotW: 0 };
@@ -163,7 +166,7 @@ export class Game {
 
     // ---- car ----
     this.car = makeCar();
-    const spawn = findSpawn(this.world.net);
+    const spawn = this.world.spawnPoint();
     this.car.x = spawn.x; this.car.z = spawn.z; this.car.yaw = spawn.heading;
     this.car.y = spawn.y + 0.36;
     this.carVisual = buildCar(parseInt(settings.data.paint.slice(1), 16));
@@ -205,16 +208,25 @@ export class Game {
         (this.tuning as unknown as Record<string, number | boolean>)[k] = v;
       },
       lapInfo: () => ({ last: this.lap.last, best: this.lap.best }),
+      sessionStats: () => {
+        const hh = Math.floor(this.dayTime) % 24;
+        const mm = Math.floor((this.dayTime % 1) * 60);
+        return {
+          distKm: this.odo / 1000,
+          score: Math.round(this.scoring.total),
+          bestDrift: Math.round(this.scoring.best),
+          bestLap: this.lap.best,
+          clock: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+        };
+      },
     };
     this.menus = new Menus(settings, cb);
     this.menus.setProviders(
       () => {
-        // the network is static — build the map polyline array once, reuse it
-        if (!this.mapSegs) {
-          this.mapSegs = [];
-          this.world.net.collectNear(0, 0, 7000, this.mapSegs);
-        }
-        return this.mapSegs;
+        // endless world: roads are whatever exists around the car right now
+        const out: number[] = [];
+        this.world.net.collectNear(this.car.x, this.car.z, 2600, out);
+        return out;
       },
       () => ({ x: this.car.x, z: this.car.z, yaw: this.car.yaw }),
     );
@@ -382,7 +394,10 @@ export class Game {
   }
 
   // ================= driver assistance =================
-  /** once per rendered frame: road-following steering + cruise control */
+  /** once per rendered frame: road-following steering + cruise control.
+      The controller lives in vehicle/autopilot.ts (pure math, shared with the
+      headless test rig) — it rides the ENDLESS PATH with pure-pursuit steering
+      and brakes for the exact curvature field the road was generated with. */
   private updateAuto(dt: number) {
     const s = this.settings.data;
     const blocked = this.paused || this.photoMode || this.rig.mode === 'free';
@@ -396,66 +411,26 @@ export class Game {
     }
     if (mode === '') { this.auto.active = false; return; }
     this.auto.active = true;
-    const car = this.car;
-    const fx = Math.cos(car.yaw), fz = Math.sin(car.yaw);
 
-    // --- steering: blended road heading at two lookaheads + cross-track pull ---
-    let yawErr = 0;
-    let roadAhead = false;
-    if (s.autoSteer) {
-      const spd = Math.max(car.speed, 3);
-      let hx = 0, hz = 0;
-      const looks: [number, number][] = [[7 + spd * 0.5, 0.6], [13 + spd * 1.0, 0.4]];
-      for (const [L, w] of looks) {
-        const q = this.world.net.query(car.x + fx * L, car.z + fz * L);
-        if (q[3] < 0) continue;
-        roadAhead = true;
-        const seg = this.world.net.segs[q[3]];
-        let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
-        const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
-        if (sx * fx + sz * fz < 0) { sx = -sx; sz = -sz; } // follow closest direction
-        hx += sx * w; hz += sz * w;
-      }
-      const hl = Math.hypot(hx, hz);
-      if (hl > 0.001) {
-        hx /= hl; hz /= hl;
-        yawErr = angleDiff(Math.atan2(hz, hx), car.yaw); // + = road bends left
-        let steer = -yawErr * 2.0; // steer<0 turns left (+yaw), so invert
-        const q0 = this.world.net.query(car.x, car.z);
-        if (q0[3] >= 0) {
-          const seg = this.world.net.segs[q0[3]];
-          let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
-          const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
-          if (sx * fx + sz * fz < 0) { sx = -sx; sz = -sz; }
-          const rx = car.x - seg.ax, rz = car.z - seg.az;
-          const lat = sx * rz - sz * rx; // + = car left of center line
-          steer += lat * 0.055;
-        }
-        this.auto.steer = damp(this.auto.steer, clamp(steer, -1, 1), 9, dt);
-      } else {
-        // no road ahead — recapture: aim straight for the nearest road point
-        const q = this.world.net.query(car.x, car.z);
-        if (q[3] >= 0) {
-          const seg = this.world.net.segs[q[3]];
-          const abx = seg.bx - seg.ax, abz = seg.bz - seg.az;
-          const l2 = abx * abx + abz * abz || 1;
-          const t = clamp(((car.x - seg.ax) * abx + (car.z - seg.az) * abz) / l2, 0, 1);
-          const px = seg.ax + abx * t, pz = seg.az + abz * t;
-          const err = angleDiff(Math.atan2(pz - car.z, px - car.x), car.yaw);
-          this.auto.steer = damp(this.auto.steer, clamp(-err * 2.2, -1, 1), 9, dt);
-        }
-      }
-    }
-
-    // --- speed: cruise target, eased down in curves via steer demand ---
+    const out = computeAuto(
+      this.world.path, this.car, dt,
+      s.cruiseSpeed, s.autoSteer, s.autoSpeed, this.autoState,
+    );
+    this.autoHint = this.autoState.hint;
+    if (s.autoSteer) this.auto.steer = out.steer;
     if (s.autoSpeed) {
-      const steerNorm = Math.abs(this.car.wheels[0].steerAngle) / Math.max(0.2, s.tuneSteerMax * DEG);
-      let vT = (s.cruiseSpeed / 3.6) * clamp(1.05 - steerNorm * 1.15, 0.35, 1);
-      if (!roadAhead) vT = Math.min(vT, 9); // don't blast across unknown terrain
-      const err = vT - car.speed;
-      this.auto.throttle = clamp(err * 0.3, 0, 1);
-      this.auto.brake = car.speed > vT + 1.2 ? clamp((car.speed - vT) * 0.14, 0, 0.75) : 0;
+      this.auto.throttle = out.throttle;
+      this.auto.brake = out.brake;
     }
+    // self-heal: recapture that isn't moving (beached on an embankment, in a
+    // ditch) resets the car onto the road instead of grinding forever
+    if (out.recapture) {
+      this.stuckTimer += dt;
+      if (this.stuckTimer > 5 || (Math.abs(this.car.speed) < 1.2 && this.stuckTimer > 1.6)) {
+        this.stuckTimer = 0;
+        this.respawn();
+      }
+    } else this.stuckTimer = 0;
   }
 
   private lastRatio = 0;
@@ -611,19 +586,23 @@ export class Game {
   }
 
   respawn() {
-    const [, y, , i] = this.world.net.query(this.car.x, this.car.z);
-    if (i >= 0) {
-      // project onto the nearest segment so the car reappears where it left the road
+    const [d, y, , i] = this.world.net.query(this.car.x, this.car.z);
+    const near = this.world.path.nearest(this.car.x, this.car.z, this.roadHint);
+    this.roadHint = near.i;
+    if (i >= 0 && d <= near.dist + 0.001) {
+      // project onto the nearest road segment (includes zone ribbons) so the
+      // car reappears where it left the tarmac
       const seg = this.world.net.segs[i];
       const abx = seg.bx - seg.ax, abz = seg.bz - seg.az;
       const len2 = abx * abx + abz * abz || 1;
       const t = clamp(((this.car.x - seg.ax) * abx + (this.car.z - seg.az) * abz) / len2, 0, 1);
       const l = Math.sqrt(len2);
       this.placeCar(seg.ax + abx * t, seg.az + abz * t, y, Math.atan2(abz / l, abx / l));
-      this.hud.toast('BACK ON THE ROAD');
     } else {
-      this.placeCar(this.car.x, this.car.z, this.car.y - 0.36, this.car.yaw);
+      // far from everything: the endless path always has an answer
+      this.placeCar(near.x, near.z, near.y, near.heading);
     }
+    this.hud.toast('BACK ON THE ROAD');
   }
 
   restart() {
@@ -727,6 +706,7 @@ export class Game {
       ci.clutchKick = false;
     }
     stepCar(this.car, ci, dt, (x, z, out) => this.world.ground(x, z, out), this.tuning);
+    this.odo += Math.hypot(this.car.vx, this.car.vz) * dt;
     if (prevGear !== this.car.gear) this.audio.shiftBlip();
     for (let i = 0; i < 4; i++) this.wheelSpin[i] += this.car.wheels[i].omega * dt;
 
@@ -844,8 +824,23 @@ export class Game {
     this.rig.update(dt, this.car, inp, s.fov);
     this.input.endFrame();
 
-    // world streaming (chunk manager self-throttles)
+    // grow the ENDLESS ROAD ahead of the car before anything samples it:
+    // terrain chunks, lane paint, the minimap and the mesh worker all read
+    // from the same segment store, so it must extend first.
     const viewDist = s.fogDistance + 120;
+    const near = this.world.path.nearest(this.car.x, this.car.z, this.roadHint);
+    this.roadHint = near.i;
+    const needS = near.s + (viewDist + 140) * 1.75 + 300;
+    if (needS > this.world.path.length) {
+      this.world.path.ensure(needS);
+      const segs = this.world.path.packedNew();
+      if (segs) {
+        this.world.net.addPackedSegs(segs);
+        this.chunks.pushRoads(segs); // transfers the buffer — net already ingested it
+      }
+    }
+
+    // world streaming (chunk manager self-throttles)
     this.chunks.update(this.car.x, this.car.z, viewDist, s.terrainLod);
     // lane paint follows the live chunk set (one overlay built per frame max)
     this.markings.update(this.chunks.keys());

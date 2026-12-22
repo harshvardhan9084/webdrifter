@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
     "phystest": "node app/scripts/phys-test.mjs",
+    "worldtest": "node app/scripts/world-test.mjs",
     "publish": "vite build && rm -rf assets && cp -a dist/. . && node app/scripts/stamp-sw.mjs"
   },
   "dependencies": {

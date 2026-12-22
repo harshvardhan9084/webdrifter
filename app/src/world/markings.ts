@@ -169,7 +169,8 @@ export class RoadMarkings {
         const oz = nz * (halfW - EDGE_INSET) * side;
         const eax = ax + ox, eaz = az + oz, ebx = bx + ox, ebz = bz + oz;
         if (!segTouchesChunk(eax, eaz, ebx, ebz, x0, z0, SIZE)) continue;
-        quad(b, this.ground, eax, eaz, ebx, ebz, nx, nz, EDGE_W / 2, 0.82, 0.8, 0.72);
+        // warm ivory edge line — part of our own road palette
+        quad(b, this.ground, eax, eaz, ebx, ebz, nx, nz, EDGE_W / 2, 0.88, 0.82, 0.66);
       }
 
       // center dashes: 4.5m paint / 4.5m gap (6/6 on wide highways)
@@ -182,7 +183,8 @@ export class RoadMarkings {
           const mx = ax + dx * s, mz = az + dz * s;
           const mx2 = ax + dx * e, mz2 = az + dz * e;
           if (segTouchesChunk(mx, mz, mx2, mz2, x0, z0, SIZE)) {
-            quad(b, this.ground, mx, mz, mx2, mz2, nx, nz, DASH_W / 2, 0.9, 0.72, 0.3);
+            // saturated amber center dashes — distinct from slowroads' white
+            quad(b, this.ground, mx, mz, mx2, mz2, nx, nz, DASH_W / 2, 0.98, 0.58, 0.1);
           }
         }
         s += period;

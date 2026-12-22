@@ -1,12 +1,14 @@
 // Chunk streaming manager: decides which chunks exist, at which LOD, feeds
 // worker mesh jobs, installs finished geometry into the scene, recycles.
+// The road grows forever, so the worker is fed incremental road segments via
+// pushRoads() BEFORE any chunk that could contain them is dispatched.
 // Falls back to time-sliced main-thread meshing if workers are unavailable.
 
 import * as THREE from 'three';
-import { World, WorldPack, PackedGround, makeTerrain, colorFor, GroundSample } from './world';
+import { World } from './world';
+import { colorFor, GroundSample } from './world';
 import { buildChunk, CHUNK_SIZE } from './mesher';
 import { TERRAIN_SEG } from '../core/settings';
-import { hash2 } from '../core/mathx';
 
 interface ChunkEntry {
   mesh: THREE.Mesh;
@@ -21,9 +23,7 @@ export class ChunkManager {
   private queue: { key: string; cx: number; cz: number; segs: number; dist: number }[] = [];
   private worker: Worker | null = null;
   private workerReady = false;
-  private fallbackSampler: PackedGround | null = null;
   private gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0 };
-  private col = { r: 0, g: 0, b: 0 };
   private lastCarKey = '';
   private lastLod: 0 | 1 | 2 = 1;
   private requestId = 0;
@@ -33,12 +33,12 @@ export class ChunkManager {
   chunksLive = 0;
   queueLen = 0;
 
-  constructor(private world: World, private pack: WorldPack) {
+  constructor(private world: World) {
     this.material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    this.initWorker(pack);
+    this.initWorker();
   }
 
-  private initWorker(pack: WorldPack) {
+  private initWorker() {
     try {
       const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
       w.onmessage = (e) => {
@@ -47,13 +47,19 @@ export class ChunkManager {
         if (m.type === 'geo') this.onGeo(m.cx, m.cz, m.segs, m.rid, m.geo);
       };
       w.onerror = () => { this.workerFailed = true; };
-      w.postMessage({ type: 'init', pack });
+      // zones + seed + the whole road generated so far; later growth arrives
+      // through pushRoads() before any chunk request that could need it
+      w.postMessage({ type: 'init', zones: this.world.zonesData(), seed: 77, segs: this.world.net.packAll() });
       this.worker = w;
     } catch {
       this.workerFailed = true;
     }
-    // fallback sampler for main-thread meshing (also used until worker ready)
-    this.fallbackSampler = new PackedGround(pack, makeTerrain(77));
+  }
+
+  /** stream newly generated road segments to the worker (call before update) */
+  pushRoads(segs: Float32Array): void {
+    if (!this.worker || this.workerFailed) return;
+    this.worker.postMessage({ type: 'roads', segs }, [segs.buffer]);
   }
 
   private key(cx: number, cz: number) { return cx + ',' + cz; }
@@ -115,7 +121,7 @@ export class ChunkManager {
         this.meshMainThread(job.key, job.cx, job.cz, job.segs);
       }
     } else if (this.queue.length > 0) {
-      // feed worker: up to 2 in flight
+      // feed worker: up to 3 in flight
       let inflight = this.pending.size;
       while (this.queue.length > 0 && inflight < 3) {
         const job = this.queue.shift()!;
@@ -136,10 +142,9 @@ export class ChunkManager {
   }
 
   private meshMainThread(key: string, cx: number, cz: number, segs: number) {
-    if (!this.fallbackSampler) return;
     const geo = buildChunk(
       {
-        ground: (x, z, out) => this.fallbackSampler!.ground(x, z, out),
+        ground: (x, z, out) => this.world.ground(x, z, out),
         colorAt: (x, z, h, slope, gs, out) => colorFor(x, z, h, slope, gs, out),
       },
       cx, cz, segs,

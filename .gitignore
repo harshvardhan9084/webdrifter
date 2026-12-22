@@ -6,3 +6,4 @@ dist/
 .github/
 bun.lock
 bunfig.toml
+.worldtest.mjs
