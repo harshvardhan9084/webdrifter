@@ -7,7 +7,8 @@
     "dev": "vite --host 0.0.0.0 --port 3000 --strictPort",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "phystest": "node scripts/phys-test.mjs"
+    "phystest": "node app/scripts/phys-test.mjs",
+    "publish": "vite build && rm -rf assets && cp -a dist/. ."
   },
   "dependencies": {
     "three": "0.170.0"

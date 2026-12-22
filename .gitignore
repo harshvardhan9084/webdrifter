@@ -1,6 +1,6 @@
 node_modules/
 dist/
 .phystest.mjs
-
-# CI workflow file needs a PAT with workflow scope to push; kept local until then
+.env
+.env.local
 .github/

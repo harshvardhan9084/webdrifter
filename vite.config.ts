@@ -1,8 +1,11 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  // Relative base so the built site works both at the dev-server root and
-  // on GitHub Pages project sites (https://<user>.github.io/<repo>/).
+  // Source lives in app/; the repo root is the deployable artifact that
+  // GitHub Pages serves (project site: https://<user>.github.io/<repo>/).
+  root: 'app',
+  // Relative base so the built site works at the dev-server root and on
+  // GitHub Pages project subpaths alike.
   base: './',
   server: {
     host: '0.0.0.0',
@@ -11,6 +14,10 @@ export default defineConfig({
     allowedHosts: true,
   },
   build: {
+    // Emit one level up so `npm run publish` can copy the artifact to the
+    // repo root (Pages serves main/ directly).
+    outDir: '../dist',
+    emptyOutDir: true,
     target: 'es2022',
     chunkSizeWarningLimit: 2000,
   },
