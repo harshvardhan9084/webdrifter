@@ -248,12 +248,12 @@ const CSS = `
   font-size: 20px; font-weight: 700; color: #4dd2ff; opacity: 0; transition: opacity .25s;
 }
 .hud-total {
-  right: calc(16px + var(--safe-r)); top: calc(10px + var(--safe-t));
+  right: calc(16px + var(--safe-r)); top: calc(62px + var(--safe-t));
   font-size: 14px; color: rgba(255,255,255,.85); text-shadow: 0 1px 8px rgba(0,0,0,.8);
   text-align: right;
 }
 .hud-lap {
-  right: calc(16px + var(--safe-r)); top: calc(56px + var(--safe-t));
+  right: calc(16px + var(--safe-r)); top: calc(106px + var(--safe-t));
   font-size: 13px; color: #dfe6f0; text-align: right; opacity: 0; transition: opacity .3s;
   line-height: 1.5;
 }
@@ -290,8 +290,6 @@ body.wd-touch-mode .hud-minimap {
   left: calc(12px + var(--safe-l)); right: auto; bottom: auto;
   top: calc(28px + var(--safe-t)); width: 112px; height: 112px;
 }
-body.wd-touch-mode .hud-total { right: calc(72px + var(--safe-r)); font-size: 13px; }
-body.wd-touch-mode .hud-lap { right: calc(72px + var(--safe-r)); font-size: 12px; top: calc(48px + var(--safe-t)); }
 body.wd-touch-mode .hud-score { font-size: 34px; }
 body.wd-touch-mode.wd-small .hud-speedo { width: 170px; height: 106px; }
 body.wd-touch-mode.wd-small .hud-gear { left: calc(50% + 40px); bottom: calc(56px + var(--safe-b)); font-size: 19px; }

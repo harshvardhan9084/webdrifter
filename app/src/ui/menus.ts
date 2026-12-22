@@ -19,7 +19,11 @@ export interface MenuCallbacks {
 
 export class Menus {
   root: HTMLDivElement;
-  private panel: HTMLDivElement;
+  private panel: HTMLDivElement;      // flex column (head + body), no scroll here
+  private panelHead: HTMLDivElement;  // persistent header: BACK + title (never scrolls away)
+  private panelTitle: HTMLSpanElement;
+  private panelTabs: HTMLDivElement;  // settings tabs row (fixed above the scroll area)
+  private panelBody: HTMLDivElement;  // the only scrolling region
   private mapCanvas: HTMLCanvasElement | null = null;
   private segProvider: (() => number[]) | null = null;
   private playerPos: (() => { x: number; z: number; yaw: number }) | null = null;
@@ -39,6 +43,24 @@ export class Menus {
     this.panel = document.createElement('div');
     this.panel.className = 'wd-panel';
     this.panel.style.display = 'none';
+
+    // header: BACK button + title stay visible no matter how long the body is
+    this.panelHead = document.createElement('div');
+    this.panelHead.className = 'wd-panelhead';
+    const back = el('button', 'wd-backbtn', '&#8592;');
+    back.addEventListener('click', () => this.showPause());
+    this.panelHead.appendChild(back);
+    this.panelTitle = el('span', 'wd-title', '');
+    this.panelHead.appendChild(this.panelTitle);
+    this.panel.appendChild(this.panelHead);
+
+    this.panelTabs = el('div', 'wd-tabs') as HTMLDivElement;
+    this.panel.appendChild(this.panelTabs);
+
+    this.panelBody = document.createElement('div');
+    this.panelBody.className = 'wd-panelbody';
+    this.panel.appendChild(this.panelBody);
+
     this.root.appendChild(this.panel);
     this.root.style.display = 'none';
   }
@@ -51,14 +73,19 @@ export class Menus {
   showPause() {
     this.open = true;
     this.root.style.display = 'flex';
-    this.panel.style.display = 'block';
-    this.panel.innerHTML = '';
-    const title = el('div', 'wd-title', 'PAUSED');
-    this.panel.appendChild(title);
+    this.panel.style.display = 'flex';
+    // pause menu is the root screen: no BACK button, just a title
+    this.panelHead.classList.add('wd-head-plain');
+    this.panelHead.querySelectorAll('.wd-backbtn').forEach((b) => (b as HTMLElement).style.display = 'none');
+    this.panelTitle.textContent = 'PAUSED';
+    this.panelTabs.style.display = 'none';
+    this.panelTabs.innerHTML = '';
+    this.panelBody.innerHTML = '';
+    const body = this.panelBody;
     const btn = (label: string, fn: () => void, accent = false) => {
       const b = el('button', 'wd-btn' + (accent ? ' wd-accent' : ''), label);
       b.addEventListener('click', fn);
-      this.panel.appendChild(b);
+      body.appendChild(b);
       return b;
     };
     btn('RESUME', () => this.cb.onResume(), true);
@@ -69,7 +96,7 @@ export class Menus {
     btn('PHOTO MODE', () => { this.close(); this.cb.onPhoto(); });
     btn('RESTART SESSION', () => { this.close(); this.cb.onRestart(); });
     const info = el('div', 'wd-note', `BEST LAP ${fmtTime(lap.best)} · LAST ${fmtTime(lap.last)}<br>W/S or GAS/BRAKE to drive · SPACE handbrake · C camera · R reset · H horn`);
-    this.panel.appendChild(info);
+    body.appendChild(info);
   }
 
   close() {
@@ -105,15 +132,25 @@ export class Menus {
     this.listenBind = null;
   }
 
+  /** shared header prep for all sub-screens (settings / garage / map) */
+  private showSubScreen(title: string) {
+    this.open = true;
+    this.root.style.display = 'flex';
+    this.panel.style.display = 'flex';
+    this.panelHead.classList.remove('wd-head-plain');
+    (this.panelHead.querySelector('.wd-backbtn') as HTMLElement).style.display = 'flex';
+    this.panelTitle.textContent = title;
+    this.panelBody.innerHTML = '';
+  }
+
   // ---------- settings ----------
   private showSettings() {
-    this.panel.innerHTML = '';
+    this.showSubScreen('SETTINGS');
     const s = this.store.data;
-    this.panel.appendChild(el('div', 'wd-title', 'SETTINGS'));
-    const tabs = el('div', 'wd-tabs');
-    this.panel.appendChild(tabs);
-    const body = el('div', 'wd-body');
-    this.panel.appendChild(body);
+    const tabs = this.panelTabs;
+    tabs.style.display = 'flex';
+    tabs.innerHTML = '';
+    const body = this.panelBody;
 
     let tab = this.settingsTab;
     const renderTab = () => {
@@ -221,17 +258,16 @@ export class Menus {
       this.store.replace(deviceDefaults());
       this.showSettings();
     });
-    this.panel.appendChild(reset);
-    this.panel.appendChild(backBtn(() => this.showPause()));
+    body.appendChild(reset);
   }
 
   // ---------- garage ----------
   private showGarage() {
+    this.showSubScreen('GARAGE / TUNING');
+    this.panelTabs.style.display = 'none';
+    this.panelTabs.innerHTML = '';
     const s = this.store.data;
-    this.panel.innerHTML = '';
-    this.panel.appendChild(el('div', 'wd-title', 'GARAGE / TUNING'));
-    const body = el('div', 'wd-body');
-    this.panel.appendChild(body);
+    const body = this.panelBody;
     const tune = () => this.cb.tuning();
     body.appendChild(range('TIRE GRIP', 0.8, 1.3, 0.01, () => tune().tireGrip as number, (v) => this.cb.setTuning('tireGrip', v)));
     body.appendChild(range('SPRINGS FRONT', 0.6, 1.8, 0.05, () => tune().springF as number, (v) => this.cb.setTuning('springF', v)));
@@ -287,20 +323,23 @@ export class Menus {
     }
     paintRow.appendChild(sw);
     body.appendChild(paintRow);
-
-    this.panel.appendChild(backBtn(() => this.showPause()));
   }
 
   // ---------- map ----------
+  // NOTE: sets open/root/panel like every other screen — the old version only
+  // rebuilt panel content, so opening it from the top-bar MAP button paused the
+  // game, hid the controls and showed NOTHING (a hard dead-end).
   showMap() {
-    this.panel.innerHTML = '';
-    this.panel.appendChild(el('div', 'wd-title', 'MAP & TELEPORT'));
+    this.showSubScreen('MAP & TELEPORT');
+    this.panelTabs.style.display = 'none';
+    this.panelTabs.innerHTML = '';
+    const body = this.panelBody;
     const wrap = el('div', 'wd-mapwrap');
     const canvas = document.createElement('canvas');
     canvas.width = 640; canvas.height = 400;
     canvas.className = 'wd-map';
     wrap.appendChild(canvas);
-    this.panel.appendChild(wrap);
+    body.appendChild(wrap);
     this.mapCanvas = canvas;
 
     const zoneRow = el('div', 'wd-row wd-zones');
@@ -312,10 +351,9 @@ export class Menus {
       });
       zoneRow.appendChild(b);
     });
-    this.panel.appendChild(zoneRow);
+    body.appendChild(zoneRow);
     const note = el('div', 'wd-note', 'Open world is 12 x 12 km — drive anywhere. Zone buttons teleport instantly.');
-    this.panel.appendChild(note);
-    this.panel.appendChild(backBtn(() => this.showPause()));
+    body.appendChild(note);
     this.drawMap();
   }
 
@@ -386,12 +424,6 @@ function keyLabel(code: string): string {
   return map[code] ?? code.toUpperCase();
 }
 
-function backBtn(fn: () => void): HTMLElement {
-  const b = el('button', 'wd-btn wd-back', 'BACK');
-  b.addEventListener('click', fn);
-  return b;
-}
-
 function range(label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, fmt?: (v: number) => string, disabledNote?: string): HTMLElement {
   const row = el('div', 'wd-row wd-sliderow');
   row.appendChild(el('span', 'wd-label', label));
@@ -453,12 +485,38 @@ const MENU_CSS = `
   background: rgba(5,8,14,0.72); pointer-events: auto; z-index: 50;
 }
 .wd-panel {
-  width: min(560px, 94%); max-height: 88%; overflow-y: auto;
+  width: min(560px, 94%); max-height: 90%;
+  display: flex; flex-direction: column; overflow: hidden;
   background: rgba(12,17,27,0.96); border: 1px solid rgba(255,255,255,0.14);
-  border-radius: 16px; padding: 18px;
-  -webkit-overflow-scrolling: touch;
+  border-radius: 16px; padding: 14px 16px 16px;
 }
-.wd-title { font-size: 20px; font-weight: 800; letter-spacing: .2em; color: #fff; margin-bottom: 14px; }
+/* persistent header — BACK + title never scroll away */
+.wd-panelhead {
+  display: flex; align-items: center; gap: 12px;
+  padding-bottom: 10px; margin-bottom: 10px;
+  border-bottom: 1px solid rgba(255,255,255,0.12);
+  flex: 0 0 auto;
+}
+.wd-backbtn {
+  width: 42px; height: 38px; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2);
+  border-radius: 11px; color: #dfe6f0; font-size: 19px; font-weight: 700;
+  cursor: pointer;
+}
+.wd-backbtn:active { background: rgba(255,179,64,0.3); color: #fff; }
+.wd-head-plain { border-bottom-color: transparent; }
+.wd-panelhead.wd-head-plain { justify-content: center; }
+.wd-panelbody {
+  overflow-y: auto; flex: 1 1 auto; min-height: 0;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 4px;
+}
+.wd-title {
+  font-size: 19px; font-weight: 800; letter-spacing: .2em; color: #fff;
+  flex: 1; text-align: left;
+}
+.wd-head-plain .wd-title { text-align: center; }
 .wd-btn {
   display: block; width: 100%; margin: 8px 0; padding: 12px 16px;
   background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
@@ -467,9 +525,8 @@ const MENU_CSS = `
 }
 .wd-accent { background: rgba(255,179,64,0.18); border-color: rgba(255,179,64,0.5); color: #ffb340; }
 .wd-danger { background: rgba(255,59,60,0.14); border-color: rgba(255,59,60,0.45); color: #ff6b6b; text-align: center; }
-.wd-back { text-align: center; margin-top: 14px; }
 .wd-note { font-size: 11px; color: rgba(255,255,255,0.5); margin-top: 12px; line-height: 1.6; }
-.wd-tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.wd-tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; flex: 0 0 auto; }
 .wd-tabbtn {
   flex: 1; padding: 9px 6px; font-size: 11px; letter-spacing: .1em; font-weight: 700;
   background: rgba(255,255,255,0.06); color: rgba(255,255,255,0.65);

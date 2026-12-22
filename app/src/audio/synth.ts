@@ -28,6 +28,16 @@ export class SynthAudio {
     }
   }
 
+  /** resume a suspended context (tab switch, media interruption, iOS quirks).
+      Cheap to call from any gesture — no-ops when running or not started. */
+  unlock() {
+    if (!this.started || !this.ctx) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => { /* denied */ });
+  }
+
+  /** true once the graph built successfully (diagnostics/toasts) */
+  get ready(): boolean { return this.started; }
+
   async start() {
     if (this.started) return;
     try {

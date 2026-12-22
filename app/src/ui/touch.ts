@@ -18,7 +18,6 @@ export class TouchUI {
   private steerZone: HTMLDivElement | null = null;
   private pedalZone: HTMLDivElement | null = null;
   private shiftCol: HTMLDivElement | null = null;
-  private topZone: HTMLDivElement | null = null;
   private photoExit: HTMLDivElement | null = null;
   private sliderPointer = -1;
   private tiltRaw = 0;
@@ -154,25 +153,8 @@ export class TouchUI {
     this.bindHold(hand, () => { t.handbrake = true; TouchUI.buzz(14); }, () => { t.handbrake = false; });
     this.bindHold(horn, () => { t.horn = true; TouchUI.buzz(10); }, () => { t.horn = false; });
 
-    // ---- action column (right edge) ----
-    const top = document.createElement('div');
-    top.className = 'wd-topbtns';
-    this.root.appendChild(top);
-    this.topZone = top;
-    const mk = (label: string, onDown: () => void) => {
-      const b = this.btn('wd-topbtn', label, top);
-      b.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        TouchUI.buzz(5);
-        onDown();
-      });
-      return b;
-    };
-    mk('CAM', () => { t.camNext = true; setTimeout(() => { t.camNext = false; }, 120); });
-    mk('MAP', () => { this.onMap?.(); });
-    mk('RST', () => { t.reset = true; setTimeout(() => { t.reset = false; }, 120); });
-    mk('PHOTO', () => { t.photo = true; setTimeout(() => { t.photo = false; }, 120); });
-    mk('❙❙', () => { this.onPause?.(); });
+    // action buttons (CAM/MAP/RST/PHOTO/FS/PAUSE) live in the persistent
+    // top-right icon bar — see ui/topbar.ts. This UI owns driving only.
 
     // ---- camera look: drag on empty screen ----
     const look = document.createElement('div');
@@ -254,6 +236,10 @@ export class TouchUI {
   onMap: (() => void) | null = null;
   onPause: (() => void) | null = null;
   onPhotoExit: (() => void) | null = null;
+  // kept for API compat — top-bar buttons now feed the same touch state
+  onCam: (() => void) | null = null;
+  onReset: (() => void) | null = null;
+  onPhoto: (() => void) | null = null;
 
   private sliderMove(e: PointerEvent) {
     const sl = this.slider;
@@ -311,7 +297,6 @@ export class TouchUI {
     if (!this.visible) return;
     if (this.steerZone) this.steerZone.style.display = on ? 'none' : '';
     if (this.pedalZone) this.pedalZone.style.display = on ? 'none' : '';
-    if (this.topZone) this.topZone.style.display = on ? 'none' : '';
     if (this.photoExit) this.photoExit.style.display = on ? 'flex' : 'none';
   }
 
@@ -439,20 +424,6 @@ const TOUCH_CSS = `
   box-shadow: 0 0 20px rgba(255,179,64,0.4);
 }
 
-.wd-topbtns {
-  position: absolute; right: calc(10px + var(--safe-r)); top: calc(10px + var(--safe-t));
-  display: flex; flex-direction: column; gap: 8px; z-index: 2;
-}
-.wd-topbtn {
-  min-width: 52px; height: 42px; padding: 0 10px; border-radius: 13px;
-  background: rgba(16,22,34,0.5); border: 1px solid rgba(255,255,255,0.18);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  color: rgba(255,255,255,0.88); font-size: 11.5px; font-weight: 700; letter-spacing: .06em;
-  display: flex; align-items: center; justify-content: center; touch-action: none;
-  user-select: none; transition: background 80ms, transform 60ms;
-}
-.wd-topbtn:active { background: rgba(255,255,255,0.22); transform: scale(0.95); }
-
 .wd-photoexit {
   position: absolute; right: calc(12px + var(--safe-r)); top: calc(12px + var(--safe-t));
   min-width: 88px; height: 44px; padding: 0 14px; border-radius: 13px;
@@ -471,5 +442,4 @@ body.wd-small .wd-handbrake { width: 84px; height: 52px; }
 body.wd-small .wd-shiftpaddle { width: 54px; height: 38px; font-size: 14px; }
 body.wd-small .wd-horn { height: 38px; font-size: 10.5px; }
 body.wd-small .wd-slider { height: 54px; }
-body.wd-small .wd-topbtn { height: 38px; min-width: 46px; font-size: 10.5px; }
 `;

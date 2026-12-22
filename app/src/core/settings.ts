@@ -55,6 +55,10 @@ export interface Settings {
   showFps: boolean;
   showTelemetry: boolean;
   autoGear: boolean;
+  // driver assistance
+  autoSteer: boolean;      // AI steers along the road ahead
+  autoSpeed: boolean;      // cruise control holds cruiseSpeed
+  cruiseSpeed: number;     // km/h target for auto speed
   // car tuning (garage)
   tuneTireGrip: number;    // 0.8 .. 1.3 multiplier
   tuneSpringF: number;     // 0.6 .. 1.8
@@ -104,6 +108,9 @@ export const DEFAULTS: Settings = {
   showFps: true,
   showTelemetry: false,
   autoGear: true,
+  autoSteer: false,
+  autoSpeed: false,
+  cruiseSpeed: 80,
   tuneTireGrip: 1,
   tuneSpringF: 1,
   tuneSpringR: 1,

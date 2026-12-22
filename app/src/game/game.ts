@@ -22,6 +22,7 @@ import { CameraRig, CAM_LABEL } from '../cameras/rig';
 import { SynthAudio } from '../audio/synth';
 import { Hud } from '../ui/hud';
 import { TouchUI } from '../ui/touch';
+import { TopBar } from '../ui/topbar';
 import { Menus, MenuCallbacks } from '../ui/menus';
 import { Telemetry } from '../ui/telemetry';
 import { DriftScoring } from './scoring';
@@ -57,6 +58,7 @@ export class Game {
   particles = new Particles();
   hud: Hud;
   touch: TouchUI | null = null;
+  topbar: TopBar;
   menus: Menus;
   telemetry: Telemetry;
   scoring = new DriftScoring();
@@ -209,11 +211,23 @@ export class Game {
     // ---- touch ----
     if (this.touchDevice) {
       this.touch = new TouchUI(this.input, settings.data);
-      this.touch.onMap = () => { if (!this.paused) { this.paused = true; this.touch?.setVisible(false); this.menus.showMap(); } };
-      this.touch.onPause = () => { this.paused = true; this.touch?.setVisible(false); this.menus.showPause(); };
+      this.touch.onMap = () => this.toggleMap();
+      this.touch.onPause = () => this.togglePause();
       this.touch.onPhotoExit = () => this.exitPhoto();
       this.touch.setVisible(true);
     }
+
+    // ---- persistent top-right action bar (touch AND desktop) ----
+    const tstate = () => this.input.touchState();
+    this.topbar = new TopBar({
+      onCam: () => { tstate().camNext = true; setTimeout(() => { tstate().camNext = false; }, 120); },
+      onMap: () => this.toggleMap(),
+      onReset: () => { tstate().reset = true; setTimeout(() => { tstate().reset = false; }, 120); },
+      onPhoto: () => { if (!this.photoMode) this.enterPhoto(); },
+      onAuto: () => this.cycleAuto(),
+      onFullscreen: () => this.toggleFullscreen(),
+      onPause: () => this.togglePause(),
+    });
 
     // drift feedback
     this.scoring.onBank = (amount) => {
@@ -229,10 +243,20 @@ export class Game {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') {
         if (this.photoMode) this.exitPhoto();
-        else if (this.menus.open) { this.menus.close(); this.paused = false; this.touch?.setVisible(true); }
-        else { this.paused = true; this.touch?.setVisible(false); this.menus.showPause(); }
+        else this.togglePause();
+      } else if (e.code === 'KeyM' && !this.menus.open && !this.photoMode) {
+        this.toggleMap();
+      } else if (e.code === 'KeyF' && !this.menus.open && !this.photoMode) {
+        this.toggleFullscreen();
       }
     });
+
+    // browsers can suspend the AudioContext after tab switches / media
+    // interruptions — every gesture gets a cheap resume retry
+    const audioKick = () => this.audio.unlock();
+    window.addEventListener('pointerdown', audioKick, { passive: true });
+    window.addEventListener('keydown', audioKick, { passive: true });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.audio.unlock(); });
 
     // ---- desktop mouse look + wheel zoom (orbit/photo/free/chase peek) ----
     let dragging = false;
@@ -367,6 +391,52 @@ export class Game {
   }
 
   // ================= gameplay =================
+  togglePause() {
+    if (this.photoMode) return;
+    if (this.menus.open) {
+      this.menus.close(); this.paused = false; this.touch?.setVisible(true);
+    } else {
+      this.paused = true; this.touch?.setVisible(false); this.menus.showPause();
+    }
+  }
+
+  toggleMap() {
+    if (this.photoMode) return;
+    if (this.menus.open) {
+      this.menus.close(); this.paused = false; this.touch?.setVisible(true);
+    } else {
+      this.paused = true; this.touch?.setVisible(false); this.menus.showMap();
+    }
+  }
+
+  toggleFullscreen() {
+    const de = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+    const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
+    const active = document.fullscreenElement ?? doc.webkitFullscreenElement;
+    try {
+      if (active) {
+        if (document.exitFullscreen) void document.exitFullscreen();
+        else doc.webkitExitFullscreen?.();
+      } else {
+        const p = de.requestFullscreen ? de.requestFullscreen() : de.webkitRequestFullscreen?.();
+        (p as Promise<void> | undefined)?.catch?.(() => { /* denied */ });
+      }
+    } catch { /* unsupported */ }
+  }
+
+  cycleAuto() {
+    // OFF -> STEER -> SPEED -> PILOT -> OFF (top-bar AUTO button)
+    const st = this.settings;
+    const steerOn = st.data.autoSteer, speedOn = st.data.autoSpeed;
+    if (!steerOn && !speedOn) { st.set('autoSteer', true); }
+    else if (steerOn && !speedOn) { st.set('autoSteer', false); st.set('autoSpeed', true); }
+    else if (!steerOn && speedOn) { st.set('autoSteer', true); }
+    else { st.set('autoSteer', false); st.set('autoSpeed', false); }
+    const s2 = st.data;
+    const mode = s2.autoSteer && s2.autoSpeed ? 'AUTO PILOT' : s2.autoSteer ? 'AUTO STEER' : s2.autoSpeed ? 'AUTO SPEED' : 'AUTO OFF';
+    this.hud.toast(mode, 1600);
+  }
+
   teleport(zoneIdx: number) {
     const z = ZONES[zoneIdx];
     this.currentZone = zoneIdx;
@@ -476,6 +546,7 @@ export class Game {
     this.hud.setCamLabel('PHOTO');
     this.hud.toast('PHOTO MODE — drag to orbit · wheel to zoom · SPACE/E saves · P/ESC exits', 4000);
     if (this.touch) { this.touch.setVisible(true); this.touch.setPhotoMode(true); }
+    this.topbar.setPhotoMode(true);
   }
 
   exitPhoto() {
@@ -484,6 +555,7 @@ export class Game {
     this.rig.set('chase');
     this.hud.setCamLabel('CHASE');
     if (this.touch) this.touch.setPhotoMode(false);
+    this.topbar.setPhotoMode(false);
   }
 
   private capture() {
