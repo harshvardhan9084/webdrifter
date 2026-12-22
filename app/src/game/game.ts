@@ -124,7 +124,11 @@ export class Game {
     onBoot(0.45, 'STREAMING TERRAIN');
     this.chunks = new ChunkManager(this.world, this.pack);
     this.scene.add(this.chunks.group);
-    this.markings = new RoadMarkings(this.world.net);
+    this.markings = new RoadMarkings(this.world.net, (x, z) => {
+      const o = { h: 0, surf: 0, roadW: 0, lotW: 0 };
+      this.world.ground(x, z, o);
+      return o.h;
+    });
     this.scene.add(this.markings.group);
 
     this.props = new Props(this.world, settings.data.vegetation);

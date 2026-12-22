@@ -92,7 +92,7 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
 
   // ---- wheels: torus tire + spoked rim + brake disc, hub axis = local +Z ----
   const wheels: THREE.Group[] = [];
-  const tireGeo = new THREE.TorusGeometry(0.235, 0.105, 7, 18); // lies in XY, axis +Z already
+  const tireGeo = new THREE.TorusGeometry(0.235, 0.115, 7, 18); // lies in XY, axis +Z already
   const rimBarrel = new THREE.CylinderGeometry(0.21, 0.21, 0.2, 12);
   rimBarrel.rotateX(Math.PI / 2);
   const rimLip = new THREE.TorusGeometry(0.205, 0.022, 5, 14);
@@ -101,11 +101,11 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
   const spokeGeo = new THREE.BoxGeometry(0.05, 0.36, 0.045); // radial, spun about Z below
 
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.92 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xc9cdd5, metalness: 0.65, roughness: 0.32 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xd6dae2, metalness: 0.7, roughness: 0.3 });
   const discMat = new THREE.MeshStandardMaterial({ color: 0x3a3d44, metalness: 0.5, roughness: 0.55 });
 
   const POS = [
-    [1.22, 0.8], [1.22, -0.8], [-1.38, 0.76], [-1.38, -0.76],
+    [1.22, 0.87], [1.22, -0.87], [-1.38, 0.83], [-1.38, -0.83],
   ];
   for (const [wx, wz] of POS) {
     const wg = new THREE.Group();
