@@ -10,7 +10,8 @@ export interface CarVisual {
   brakeLights: THREE.Mesh;
   headLights: THREE.Mesh;
   setPaint(hex: number): void;
-  setTier(tier: 0 | 1 | 2): void;
+  /** headlight look: bright warm lenses at night, dim glass by day */
+  setHeadlights(on: boolean): void;
 }
 
 function box(w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material): THREE.Mesh {
@@ -98,8 +99,8 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
     setPaint(hex: number) {
       paintMat.color.setHex(hex);
     },
-    setTier(tier: 0 | 1 | 2) {
-      void tier; // lambert reads well at every tier
+    setHeadlights(on: boolean) {
+      headMat.color.setHex(on ? 0xfff8dc : 0x3a3d45);
     },
   };
 }

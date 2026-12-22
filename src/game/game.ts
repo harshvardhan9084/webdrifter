@@ -764,6 +764,8 @@ export class Game {
     // brake lights
     const braking = this.carInput.brake > 0.15 || this.carInput.handbrake;
     (this.carVisual.brakeLights.material as THREE.MeshBasicMaterial).color.setHex(braking ? 0xff2a1a : 0x330505);
+    // headlights: bright lenses after dusk (brake lights were already wired)
+    this.carVisual.setHeadlights(this.sky.daylight < 0.4);
   }
 
   private updateWheelSpin() {
