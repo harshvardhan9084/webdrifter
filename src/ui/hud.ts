@@ -224,7 +224,11 @@ export class Hud {
 }
 
 const CSS = `
-#ui > div { position: absolute; pointer-events: none; }
+/* every direct #ui child is a passive overlay — EXCEPT the menu root, which
+   must take pointer input (pause/settings/garage/map). The old blanket rule
+   out-specifies .wd-menu-root's pointer-events:auto and made every menu
+   button unclickable. */
+#ui > div:not(.wd-menu-root) { position: absolute; pointer-events: none; }
 .hud-speedo { position: absolute; left: calc(14px + var(--safe-l)); bottom: calc(8px + var(--safe-b)); }
 .hud-gear {
   position: absolute;
