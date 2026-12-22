@@ -76,11 +76,20 @@ const [sd] = world.net.query(sp.x, sp.z);
 check('spawn on road', sd < 2, `d=${sd.toFixed(2)}`);
 
 // 8. ground() surf on/off road
-const gs = { h: 0, surf: -1, roadW: 0, lotW: 0 };
+const gs = { h: 0, surf: -1, roadW: 0, lotW: 0, roadDist: 99 };
 world.ground(sp.x, sp.z, gs);
 check('ground: spawn is asphalt', gs.surf === 0, `surf=${gs.surf}`);
-world.ground(sp.x + 40, sp.z + 40, gs);
-check('ground: beside road is not asphalt', gs.surf >= 2, `surf=${gs.surf}`);
+// find a genuinely off-road probe (road wanders — sweep a few offsets)
+let offSurf = -1;
+outer:
+for (const dist of [30, 45, 60, 80, 100, 130]) {
+  for (const ang of [0.7, 1.6, 2.5, 3.4, 4.3, 5.2]) {
+    const ox = sp.x + Math.cos(ang) * dist, oz = sp.z + Math.sin(ang) * dist;
+    world.ground(ox, oz, gs);
+    if ((gs.roadDist ?? 99) > 14) { offSurf = gs.surf; break outer; }
+  }
+}
+check('ground: probe away from road is not asphalt', offSurf >= 2, `surf=${offSurf}`);
 
 // 9. nearest() recovers from a stale hint (teleport case)
 const far = path.pointAt(7000);
@@ -176,6 +185,22 @@ import { computeAuto, makeAutoState } from '../vehicle/autopilot';
   check('autopilot: stays on road (mean lat < 3.5m)', meanLat < 3.5, `mean=${meanLat.toFixed(2)}m`);
   check('autopilot: stays on road (max lat < 9m)', maxLat < 9, `max=${maxLat.toFixed(2)}m`);
   check('autopilot: no persistent recapture', recaptures < 10, `recaptures=${recaptures}`);
+}
+
+// 16. anti-self-loop: far-apart stretches of road must stay well clear of
+//     each other (no full circles — the anti-loop governor's promise)
+{
+  let minFar = Infinity;
+  const n = path.nodeCount;
+  for (let i = 0; i < n; i += 16) {
+    for (let j = i + 80; j < Math.min(n, i + 900); j += 4) {
+      const dx = path.px[i] - path.px[j], dz = path.pz[i] - path.pz[j];
+      const d = dx * dx + dz * dz;
+      if (d < minFar) minFar = d;
+    }
+  }
+  minFar = Math.sqrt(minFar);
+  check('road never loops back near itself (>15m)', minFar > 15, `min=${minFar.toFixed(1)}m`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

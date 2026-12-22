@@ -2,17 +2,19 @@
 // spirit of slowroads — but with our own curvature/grade character.
 //
 // Design notes:
-// - The path is a chain of nodes every DS meters, integrated causally from a
-//   seeded start, so it is deterministic AND locally extensible: generating
-//   node i+1 needs only node i (heading + curvature noise at arc length s).
-// - Horizontal curvature comes from layered fBm along arc length: long sweepers
-//   + slow direction bias, with occasional tight "hairpin burst" sections.
-// - Vertical profile chases the base terrain with a per-node clamp, which
-//   yields smooth grades capped at ~7% and never fights the heightfield.
+// - The path is a chain of nodes every DS meters, generated causally from a
+//   seeded start, so it is deterministic AND locally extensible: node i+1
+//   needs only node i plus the (pure) heading field at arc length s.
+// - Anti-loop BY CONSTRUCTION: heading is a BOUNDED function of arc length —
+//   grand wander (±1.5 rad) + sweepers + pinches + scheduled hairpin bumps.
+//   Total heading swing stays < ~5.2 rad < 2π, so the road can never turn a
+//   full circle back onto itself, no matter how long you drive.
+// - Vertical profile chases a LOW-PASSED terrain elevation with a per-node
+//   clamp (6% max grade) — no washboard sawtooth on rough ground.
 // - Pure TS (no three) so workers/tests can reuse it.
 
 import { Noise2D } from '../core/noise';
-import { clamp } from '../core/mathx';
+import { clamp, hash2 } from '../core/mathx';
 
 export const DS = 7;           // meters between path nodes
 const GRADE_STEP = 0.42;       // max climb per node (0.42m / 7m ≈ 6% grade)
@@ -20,7 +22,16 @@ const FOLLOW = 0.10;           // elevation chase rate toward the SMOOTHED targe
 const TERRAIN_EMA = 0.045;     // low-pass on the chased terrain (~155m constant)
                                // — kills the washboard sawtooth on rough ground
 const K_MAX = 0.034;           // curvature clamp (min radius ≈ 29 m)
-const ROAD_WIDTH = 11;         // matches World.ground half-width 5.5
+
+// heading field amplitudes (rad). Keep the sum < 2π even with a hairpin on
+// top of maximal wander, or the road could draw a full circle.
+const WANDER_AMP = 1.5;        // grand direction wander (λ ≈ 3 km)
+const SWEEP_AMP = 0.5;         // sweepers (λ ≈ 900 m)
+const PINCH_AMP = 0.25;        // tight pinches (λ ≈ 320 m)
+const HP_SLOT = 1300;          // hairpin scheduling slot (m)
+const HP_LEN = 150;            // hairpin bump length (m)
+
+interface Hairpin { s: number; dir: number; amp: number; }
 
 export interface RoadNear {
   i: number;      // index of the segment (node i -> i+1)
@@ -39,39 +50,68 @@ export class RoadPath {
   pz: number[] = [];
   hd: number[] = [];   // heading AT node i (direction of segment i -> i+1)
   private emaY = 0;    // low-passed terrain elevation the road chases
-  private nA: Noise2D; // primary sweepers
-  private nB: Noise2D; // slow direction bias
-  private nC: Noise2D; // hairpin bursts
-  private terrain: (x: number, z: number) => number;
+  private nA: Noise2D; // sweepers
+  private nB: Noise2D; // grand wander
+  private nC: Noise2D; // pinches
+  private hpCache = new Map<number, Hairpin | null>();
   /** nodes already emitted as packed segments to consumers (net/worker) */
   flushed = 0;
 
-  constructor(seed: number, terrain: (x: number, z: number) => number, initHeading = 0.35) {
+  constructor(private seed: number, private terrain: (x: number, z: number) => number, private baseHeading = 0.35) {
     this.nA = new Noise2D(seed + 401);
     this.nB = new Noise2D(seed + 402);
     this.nC = new Noise2D(seed + 403);
-    this.terrain = terrain;
     this.px.push(0);
     const y0 = terrain(0, 0);
     this.py.push(y0);
     this.emaY = y0;
     this.pz.push(0);
-    this.hd.push(initHeading);
+    this.hd.push(this.baseHeading);
   }
 
   get nodeCount(): number { return this.px.length; }
   /** arc length generated so far */
   get length(): number { return (this.px.length - 1) * DS; }
 
-  /** path curvature (rad/m) at arc length s — same field the generator used,
-      so autopilot sees EXACTLY the curvature the road was built with. */
+  /** scheduled hairpin for slot m (deterministic; null = none) */
+  private hairpinSlot(m: number): Hairpin | null {
+    let hp = this.hpCache.get(m);
+    if (hp === undefined) {
+      const r1 = hash2(m, 17, this.seed);
+      hp = r1 < 0.42
+        ? {
+            s: m * HP_SLOT + hash2(m, 29, this.seed) * (HP_SLOT - HP_LEN),
+            dir: hash2(m, 43, this.seed) < 0.5 ? -1 : 1,
+            amp: 1.9 + hash2(m, 61, this.seed) * 0.7,
+          }
+        : null;
+      this.hpCache.set(m, hp);
+    }
+    return hp;
+  }
+
+  /** heading field at arc s — BOUNDED (see file header) */
+  headingFn(s: number): number {
+    let h = this.baseHeading
+      + this.nB.fbm(s * 0.00033, 3.7, 3, 2, 0.5) * WANDER_AMP
+      + this.nA.fbm(s * 0.0011, 9.2, 3, 2, 0.5) * SWEEP_AMP
+      + this.nC.fbm(s * 0.0031, 21.4, 2, 2, 0.5) * PINCH_AMP;
+    const slot = Math.floor(s / HP_SLOT);
+    for (const m of [slot, slot + 1]) {
+      const hp = this.hairpinSlot(m);
+      if (hp && s >= hp.s && s <= hp.s + HP_LEN) {
+        const u = (s - hp.s) / HP_LEN;
+        h += hp.dir * hp.amp * (1 - Math.cos(2 * Math.PI * u)) / 2;
+      }
+    }
+    return h;
+  }
+
+  /** path curvature (rad/m) at arc length s — the clamped per-node delta the
+      generator actually applied, so the autopilot plans against the REAL road */
   curvAt(s: number): number {
-    const wander = this.nA.fbm(s * 0.0011, 3.7, 3, 2, 0.5) * 1.5
-      + this.nB.fbm(s * 0.00031, 9.2, 2, 2, 0.5) * 1.15;
-    let k = wander * 0.0042;
-    const hp = this.nC.fbm(s * 0.00052, 21.4, 2, 2, 0.5);
-    if (hp > 0.4) k += (wander >= 0 ? 1 : -1) * (hp - 0.4) * 0.055;
-    return clamp(k, -K_MAX, K_MAX);
+    const dh = clamp(wrapPi(this.headingFn(s) - this.headingFn(s - DS)), -K_MAX * DS, K_MAX * DS);
+    return dh / DS;
   }
 
   /** generate nodes until the path reaches arc length maxS */
@@ -82,7 +122,10 @@ export class RoadPath {
   private grow(): void {
     const i = this.px.length; // new node index
     const s = (i - 1) * DS;
-    const h = this.hd[i - 1] + this.curvAt(s) * DS;
+    // follow the bounded heading field with a per-node curvature clamp —
+    // clamping only flattens extremes, so the anti-loop bound still holds
+    const dh = clamp(wrapPi(this.headingFn(s) - this.hd[i - 1]), -K_MAX * DS, K_MAX * DS);
+    const h = this.hd[i - 1] + dh;
     const x = this.px[i - 1] + Math.cos(h) * DS;
     const z = this.pz[i - 1] + Math.sin(h) * DS;
     // low-pass the terrain BEFORE chasing it: raw chasing rides the grade cap
@@ -110,7 +153,7 @@ export class RoadPath {
       const o = (i - from) * 8;
       out[o] = this.px[i]; out[o + 1] = this.py[i]; out[o + 2] = this.pz[i];
       out[o + 3] = this.px[i + 1]; out[o + 4] = this.py[i + 1]; out[o + 5] = this.pz[i + 1];
-      out[o + 6] = ROAD_WIDTH;
+      out[o + 6] = 11; // ROAD_WIDTH — matches World.ground half-width 5.5
       out[o + 7] = i * DS;
     }
     this.flushed = n - 1;
@@ -142,7 +185,7 @@ export class RoadPath {
   }
 
   /** coarse minimum distance from (x,z) to ANY generated node — used to keep
-      playgrounds clear of the road even where it loops back on itself */
+      playgrounds clear of the road even where it sweeps back past them */
   minDistGlobal(x: number, z: number, step = 4): number {
     let best = Infinity;
     for (let i = 0; i < this.px.length; i += step) {
