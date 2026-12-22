@@ -68,6 +68,7 @@ export class Game {
   private wheelSpin = [0, 0, 0, 0];
   private minimapTimer = 0;
   private brakeHold = 0;
+  private photoCapLevel = false;
   private lastMarkPos: { x: number; y: number; z: number }[] = [null, null, null, null].map(() => ({ x: 0, y: 0, z: 0 }));
   private lap = { active: false, current: 0, last: 0, best: 0, startX: 0, startZ: 0, dirX: 1, dirZ: 0, minTime: 12 };
   private smokeAcc = 0;
@@ -567,7 +568,14 @@ export class Game {
       else this.enterPhoto();
     }
     if (inp.reset) this.respawn();
-    if (this.photoMode && inp.shiftUp) this.capture();
+    if (this.photoMode) {
+      // E (shift edge) or SPACE (handbrake level — car input is muted in photo)
+      const cap = inp.shiftUp || inp.handbrake;
+      if (cap && !this.photoCapLevel) this.capture();
+      this.photoCapLevel = cap;
+    } else {
+      this.photoCapLevel = false;
+    }
 
     // day cycle
     if (s.dayCycle && !this.paused) {

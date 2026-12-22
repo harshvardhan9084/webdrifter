@@ -177,6 +177,9 @@ export class Input {
     const s = this.state;
     s.lookX = 0; s.lookY = 0; s.zoom = 1;
     this.mLookX = 0; this.mLookY = 0; this.mZoom = 1;
+    // touch accumulators are per-frame deltas too — without clearing, the last
+    // drag delta was re-applied every frame (camera spun forever after one drag)
+    this.touch.lookX = 0; this.touch.lookY = 0; this.touch.zoom = 1;
   }
 }
 
