@@ -52,6 +52,10 @@ function start() {
   })();
   // audio can init late — never block game start on it
   this_void(game.audio.start().then(() => {
+    if (!game!.audio.ready) {
+      // some browsers refuse to run a context until a second direct gesture
+      setTimeout(() => { try { game!.hud.toast('TAP TO ENABLE SOUND', 3200); } catch { /* early */ } }, 1500);
+    }
     game!.audio.setVolumes(
       settings.data.volMaster, settings.data.volEngine, settings.data.volTires, settings.data.volWind,
     );

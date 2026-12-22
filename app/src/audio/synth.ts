@@ -8,6 +8,7 @@ export class SynthAudio {
   private osc1!: OscillatorNode;
   private osc2!: OscillatorNode;
   private osc3!: OscillatorNode;
+  private osc4!: OscillatorNode; // 3rd-harmonic layer — the part phone speakers reproduce
   private engineNoise!: AudioBufferSourceNode;
   private engineNoiseGain!: GainNode;
   private engineFilter!: BiquadFilterNode;
@@ -71,12 +72,16 @@ export class SynthAudio {
       this.osc2.type = 'square';
       this.osc3 = ctx.createOscillator(); // detuned growl
       this.osc3.type = 'sawtooth';
+      this.osc4 = ctx.createOscillator(); // 3rd harmonic (square) — 55Hz fundamentals
+      this.osc4.type = 'square';          // are inaudible on phone speakers
       const g2 = ctx.createGain(); g2.gain.value = 0.45;
       const g3 = ctx.createGain(); g3.gain.value = 0.3;
+      const g4 = ctx.createGain(); g4.gain.value = 0.5;
       this.osc1.connect(this.engineGain);
       this.osc2.connect(g2); g2.connect(this.engineGain);
       this.osc3.connect(g3); g3.connect(this.engineGain);
-      this.osc1.start(); this.osc2.start(); this.osc3.start();
+      this.osc4.connect(g4); g4.connect(this.engineGain);
+      this.osc1.start(); this.osc2.start(); this.osc3.start(); this.osc4.start();
 
       // engine texture noise
       const nbuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
@@ -133,24 +138,26 @@ export class SynthAudio {
     const T = this.ctx.currentTime;
     const ramp = (p: AudioParam, v: number, tc = 0.045) => p.setTargetAtTime(v, T, tc);
 
-    // engine: base freq tracks rpm; pitch of osc2 = 0.5x, osc3 slightly detuned
-    const f = 42 + rpmNorm * 195;
+    // engine: base freq tracks rpm; pitch of osc2 = 0.5x, osc3 slightly detuned,
+    // osc4 rides the 3rd harmonic so the tone survives tiny speakers
+    const f = 55 + rpmNorm * 235;
     ramp(this.osc1.frequency, f, 0.03);
     ramp(this.osc2.frequency, f * 0.502, 0.03);
     ramp(this.osc3.frequency, f * 1.507, 0.03);
-    const eVol = (0.16 + 0.5 * load * rpmNorm * 1.25) * this.vol.engine;
+    ramp(this.osc4.frequency, f * 3.02, 0.03);
+    const eVol = (0.22 + 0.5 * load * rpmNorm * 1.25) * this.vol.engine;
     ramp(this.engineGain.gain, Math.min(0.62, eVol));
-    ramp(this.engineFilter.frequency, 620 + rpmNorm * 2400 + load * 900);
+    ramp(this.engineFilter.frequency, 700 + rpmNorm * 2600 + load * 1000);
     ramp(this.engineNoiseGain.gain, 0.02 + load * 0.05);
 
     // tires
     const squeal = Math.max(0, tireSlip) * (offRoad ? 0.25 : 1);
-    ramp(this.tireGain.gain, Math.min(0.5, squeal * 0.42) * this.vol.tires, 0.06);
-    ramp(this.tireFilter.frequency, offRoad ? 420 : 950 + squeal * 700 + speed * 4, 0.08);
+    ramp(this.tireGain.gain, Math.min(0.55, squeal * 0.48) * this.vol.tires, 0.06);
+    ramp(this.tireFilter.frequency, offRoad ? 420 : 1150 + squeal * 850 + speed * 4, 0.08);
 
     // wind
     const w = Math.min(1, (speed / 55) ** 2);
-    ramp(this.windGain.gain, w * 0.5 * this.vol.wind, 0.12);
+    ramp(this.windGain.gain, w * 0.55 * this.vol.wind, 0.12);
     ramp(this.windFilter.frequency, 350 + speed * 26, 0.12);
 
     // suspension thump on hard landings
