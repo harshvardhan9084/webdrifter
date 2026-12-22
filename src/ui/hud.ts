@@ -133,7 +133,6 @@ export class Hud {
     g.font = '10px ui-monospace, monospace';
     g.fillStyle = 'rgba(255,255,255,0.55)';
     g.fillText(this.units.toUpperCase(), cx, cy + 14);
-    void TAU;
 
     // gear pill
     this.gearEl.textContent = car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : String(car.gear);

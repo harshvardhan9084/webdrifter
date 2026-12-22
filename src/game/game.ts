@@ -173,7 +173,9 @@ export class Game {
       onResume: () => { this.menus.close(); this.paused = false; this.touch?.setVisible(true); },
       onTeleport: (i) => this.teleport(i),
       onPhoto: () => this.enterPhoto(),
-      onSettingsChanged: (key) => this.applySettings(key),
+      onSettingsChanged: (_key) => {
+        // settings.onChange already re-applies live — kept for UI-side reactions
+      },
       onRestart: () => this.restart(),
       tuning: () => this.tuning as unknown as Record<string, number | boolean>,
       setTuning: (k, v) => {
@@ -529,6 +531,15 @@ export class Game {
     }
 
     const prevGear = this.car.gear;
+    // benchmark measures under REAL load: scripted throttle/steer drives the
+    // car (streaming + physics + particles active) instead of an idle scene
+    if (this.bench) {
+      ci.throttle = 0.85;
+      ci.brake = 0;
+      ci.steer = Math.sin(this.time * 0.7) * 0.35;
+      ci.handbrake = false;
+      ci.clutchKick = false;
+    }
     stepCar(this.car, ci, dt, (x, z, out) => this.world.ground(x, z, out), this.tuning);
     if (prevGear !== this.car.gear) this.audio.shiftBlip();
     for (let i = 0; i < 4; i++) this.wheelSpin[i] += this.car.wheels[i].omega * dt;
@@ -609,7 +620,9 @@ export class Game {
       // photo mode is reached via P/menu only; C in photo exits cleanly
       if (this.photoMode) this.exitPhoto();
       else {
-        const m = this.rig.next();
+        let m = this.rig.next();
+        // touch has no fly controls — free cam is desktop-only in the cycle
+        if (this.touchDevice && m === 'free') m = this.rig.next();
         this.hud.setCamLabel(CAM_LABEL[m]);
       }
     }

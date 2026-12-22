@@ -183,7 +183,7 @@ export class SynthAudio {
       f.type = 'lowpass'; f.frequency.value = 2400;
       g.connect(f); f.connect(this.master);
       o1.start(); o2.start();
-      g.gain.setTargetAtTime(0.16 * this.vol.master, ctx.currentTime, 0.02);
+      g.gain.setTargetAtTime(0.16, ctx.currentTime, 0.02); // bus gain already scales by master
       this.hornNodes = { o1, o2, g };
     } else if (this.hornNodes) {
       const { o1, o2, g } = this.hornNodes;

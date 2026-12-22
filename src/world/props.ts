@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { World, GroundSample, SURF_GRASS } from './world';
-import { generateCones, ZONES } from './zones';
+import { generateCones } from './zones';
 import { mulberry32, hash2 } from '../core/mathx';
 
 function treeGeometry(): THREE.BufferGeometry {
@@ -44,10 +44,7 @@ export class Props {
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
-  private lastChunkVersion = -1;
-  private rebuildCooldown = 0;
   activeTreeCount = 0;
-  private worldVersion = 0;
 
   constructor(private world: World, vegetation: number) {
     const tGeo = treeGeometry();
@@ -101,8 +98,6 @@ export class Props {
 
     this.group.add(this.trees, this.rocks, this.cones, this.barriers);
     this.vegetation = vegetation;
-    // zones far apart: cull cones/barriers when far — bounding spheres handle it
-    void ZONES;
   }
 
   private groundAt(x: number, z: number): number {
@@ -111,21 +106,6 @@ export class Props {
   }
 
   vegetation: number;
-
-  /** Called each frame with a monotonically increasing chunk-set version. */
-  update(dt: number, chunkVersion: number) {
-    this.rebuildCooldown -= dt;
-    if (chunkVersion !== this.lastChunkVersion && this.rebuildCooldown <= 0) {
-      this.lastChunkVersion = chunkVersion;
-      this.rebuildCooldown = 0.6;
-      this.rebuild();
-    }
-  }
-
-  private rebuild() {
-    // actual rebuild happens in rebuildAround() driven by game.ts
-    this.worldVersion++;
-  }
 
   /** Rebuild vegetation instances around a world position using the visible chunk keys. */
   rebuildAround(carX: number, carZ: number, chunkKeys: Iterable<string>) {
@@ -163,11 +143,4 @@ export class Props {
     this.rocks.computeBoundingSphere();
     this.activeTreeCount = ti;
   }
-
-  setMaterialTier(tier: 0 | 1 | 2) {
-    // lambert everywhere is fine; trees already vertex-colored. tier only affects fog feel.
-    void tier;
-  }
-
-  get version() { return this.worldVersion; }
 }
