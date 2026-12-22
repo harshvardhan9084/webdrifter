@@ -396,6 +396,7 @@ export class Game {
 
     // --- steering: blended road heading at two lookaheads + cross-track pull ---
     let yawErr = 0;
+    let roadAhead = false;
     if (s.autoSteer) {
       const spd = Math.max(car.speed, 3);
       let hx = 0, hz = 0;
@@ -403,6 +404,7 @@ export class Game {
       for (const [L, w] of looks) {
         const q = this.world.net.query(car.x + fx * L, car.z + fz * L);
         if (q[3] < 0) continue;
+        roadAhead = true;
         const seg = this.world.net.segs[q[3]];
         let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
         const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
@@ -413,25 +415,38 @@ export class Game {
       if (hl > 0.001) {
         hx /= hl; hz /= hl;
         yawErr = angleDiff(Math.atan2(hz, hx), car.yaw); // + = road bends left
+        let steer = -yawErr * 2.0; // steer<0 turns left (+yaw), so invert
+        const q0 = this.world.net.query(car.x, car.z);
+        if (q0[3] >= 0) {
+          const seg = this.world.net.segs[q0[3]];
+          let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
+          const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
+          if (sx * fx + sz * fz < 0) { sx = -sx; sz = -sz; }
+          const rx = car.x - seg.ax, rz = car.z - seg.az;
+          const lat = sx * rz - sz * rx; // + = car left of center line
+          steer += lat * 0.055;
+        }
+        this.auto.steer = damp(this.auto.steer, clamp(steer, -1, 1), 9, dt);
+      } else {
+        // no road ahead — recapture: aim straight for the nearest road point
+        const q = this.world.net.query(car.x, car.z);
+        if (q[3] >= 0) {
+          const seg = this.world.net.segs[q[3]];
+          const abx = seg.bx - seg.ax, abz = seg.bz - seg.az;
+          const l2 = abx * abx + abz * abz || 1;
+          const t = clamp(((car.x - seg.ax) * abx + (car.z - seg.az) * abz) / l2, 0, 1);
+          const px = seg.ax + abx * t, pz = seg.az + abz * t;
+          const err = angleDiff(Math.atan2(pz - car.z, px - car.x), car.yaw);
+          this.auto.steer = damp(this.auto.steer, clamp(-err * 2.2, -1, 1), 9, dt);
+        }
       }
-      let steer = -yawErr * 2.0; // steer<0 turns left (+yaw), so invert
-      const q0 = this.world.net.query(car.x, car.z);
-      if (q0[3] >= 0) {
-        const seg = this.world.net.segs[q0[3]];
-        let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
-        const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
-        if (sx * fx + sz * fz < 0) { sx = -sx; sz = -sz; }
-        const rx = car.x - seg.ax, rz = car.z - seg.az;
-        const lat = sx * rz - sz * rx; // + = car left of center line
-        steer += lat * 0.055;
-      }
-      this.auto.steer = damp(this.auto.steer, clamp(steer, -1, 1), 9, dt);
     }
 
     // --- speed: cruise target, eased down in curves via steer demand ---
     if (s.autoSpeed) {
       const steerNorm = Math.abs(this.car.wheels[0].steerAngle) / Math.max(0.2, s.tuneSteerMax * DEG);
-      const vT = (s.cruiseSpeed / 3.6) * clamp(1.05 - steerNorm * 1.15, 0.35, 1);
+      let vT = (s.cruiseSpeed / 3.6) * clamp(1.05 - steerNorm * 1.15, 0.35, 1);
+      if (!roadAhead) vT = Math.min(vT, 9); // don't blast across unknown terrain
       const err = vT - car.speed;
       this.auto.throttle = clamp(err * 0.3, 0, 1);
       this.auto.brake = car.speed > vT + 1.2 ? clamp((car.speed - vT) * 0.14, 0, 0.75) : 0;

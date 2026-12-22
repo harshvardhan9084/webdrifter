@@ -234,6 +234,8 @@ export class Menus {
         body.appendChild(range('TIRES', 0, 1, 0.05, () => s.volTires, (v) => this.store.set('volTires', v)));
         body.appendChild(range('WIND', 0, 1, 0.05, () => s.volWind, (v) => this.store.set('volWind', v)));
       }
+      // factory reset (two-tap confirm) — lives at the end of EVERY tab render
+      body.appendChild(reset);
     };
     const mkTab = (label: string, key: typeof tab) => {
       const b = el('button', 'wd-tabbtn' + (tab === key ? ' wd-on' : ''), label);
@@ -246,9 +248,7 @@ export class Menus {
       });
       tabs.appendChild(b);
     };
-    mkTab('GRAPHICS', 'gfx'); mkTab('CAMERA', 'cam'); mkTab('INPUT', 'input'); mkTab('HUD', 'hud'); mkTab('AUDIO', 'audio');
-    renderTab();
-    // factory reset (two-tap confirm)
+    // factory reset button (element reused across tab re-renders)
     const reset = el('button', 'wd-btn wd-danger', 'RESET ALL DEFAULTS');
     let armed = false;
     reset.addEventListener('click', () => {
@@ -261,7 +261,8 @@ export class Menus {
       this.store.replace(deviceDefaults());
       this.showSettings();
     });
-    body.appendChild(reset);
+    mkTab('GRAPHICS', 'gfx'); mkTab('CAMERA', 'cam'); mkTab('INPUT', 'input'); mkTab('HUD', 'hud'); mkTab('AUDIO', 'audio');
+    renderTab();
   }
 
   // ---------- garage ----------

@@ -100,7 +100,10 @@ export class TopBar {
 }
 
 const TOPBAR_CSS = `
-.wd-topbar {
+/* #ui strips pointer input from ALL direct children via an ID rule
+   (#ui > div:not(.wd-menu-root)) — this selector matches that specificity so
+   the bar wins and its buttons stay clickable. */
+#ui > div.wd-topbar {
   position: absolute;
   top: calc(10px + var(--safe-t));
   right: calc(10px + var(--safe-r));
@@ -108,6 +111,7 @@ const TOPBAR_CSS = `
   z-index: 6; pointer-events: auto;
 }
 .wd-topico {
+  pointer-events: auto;
   width: 44px; height: 44px; border-radius: 13px;
   background: rgba(14,20,31,0.55);
   border: 1.5px solid rgba(255,255,255,0.18);
