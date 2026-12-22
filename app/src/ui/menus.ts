@@ -203,6 +203,9 @@ export class Menus {
         body.appendChild(range('STEER SENSITIVITY', 0.5, 2, 0.05, () => s.steerSens, (v) => this.store.set('steerSens', v)));
         body.appendChild(selectRow('DRIFT ASSISTS', ['OFF', 'COUNTERSTEER', 'STABILITY'], () => s.assist, (v) => this.store.set('assist', v as 0 | 1 | 2)));
         body.appendChild(toggleRow('AUTO GEARBOX', () => s.autoGear, (v) => this.store.set('autoGear', v)));
+        body.appendChild(toggleRow('AUTO STEER (AI)', () => s.autoSteer, (v) => this.store.set('autoSteer', v)));
+        body.appendChild(toggleRow('AUTO SPEED (CRUISE)', () => s.autoSpeed, (v) => this.store.set('autoSpeed', v)));
+        body.appendChild(range('CRUISE TARGET', 40, 200, 5, () => s.cruiseSpeed, (v) => this.store.set('cruiseSpeed', v), (v) => `${Math.round(v)} KM/H`));
         // key bindings: tap a row, press a key (ESC cancels)
         const note = el('div', 'wd-note', this.listenBind
           ? 'PRESS A KEY NOW · ESC CANCELS'

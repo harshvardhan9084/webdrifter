@@ -7,7 +7,7 @@ import { Input, InputState } from '../core/input';
 import { SettingsStore, isTouchDevice } from '../core/settings';
 import type { Settings } from '../core/settings';
 import { orient } from '../core/orient';
-import { clamp, damp, fmtTime } from '../core/mathx';
+import { clamp, damp, fmtTime, angleDiff, DEG } from '../core/mathx';
 import { World } from '../world/world';
 import { generateZoneRoads, findSpawn, ZONES } from '../world/zones';
 import { ChunkManager } from '../world/chunks';
@@ -89,6 +89,9 @@ export class Game {
   private dayTime: number;
   private touchDevice = isTouchDevice();
   private mapSegs: number[] | null = null;
+  // driver assistance (auto steer / auto speed)
+  private auto = { steer: 0, throttle: 0, brake: 0, active: false };
+  private lastAutoMode = '';
 
   constructor(canvas: HTMLCanvasElement, private onBoot: BootProgress, settings: SettingsStore) {
     this.settings = settings;
@@ -373,6 +376,68 @@ export class Game {
     this.hud.setMinimapSegs(this.segsForMinimap());
   }
 
+  // ================= driver assistance =================
+  /** once per rendered frame: road-following steering + cruise control */
+  private updateAuto(dt: number) {
+    const s = this.settings.data;
+    const blocked = this.paused || this.photoMode || this.rig.mode === 'free';
+    const mode = !blocked && s.autoSteer && s.autoSpeed ? 'PILOT'
+      : !blocked && s.autoSteer ? 'STEER'
+      : !blocked && s.autoSpeed ? 'SPEED' : '';
+    if (mode !== this.lastAutoMode) {
+      this.lastAutoMode = mode;
+      this.topbar.setAutoMode(mode);
+      this.hud.setAuto(mode === '' ? '' : `AUTO ${mode}`);
+    }
+    if (mode === '') { this.auto.active = false; return; }
+    this.auto.active = true;
+    const car = this.car;
+    const fx = Math.cos(car.yaw), fz = Math.sin(car.yaw);
+
+    // --- steering: blended road heading at two lookaheads + cross-track pull ---
+    let yawErr = 0;
+    if (s.autoSteer) {
+      const spd = Math.max(car.speed, 3);
+      let hx = 0, hz = 0;
+      const looks: [number, number][] = [[7 + spd * 0.5, 0.6], [13 + spd * 1.0, 0.4]];
+      for (const [L, w] of looks) {
+        const q = this.world.net.query(car.x + fx * L, car.z + fz * L);
+        if (q[3] < 0) continue;
+        const seg = this.world.net.segs[q[3]];
+        let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
+        const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
+        if (sx * fx + sz * fz < 0) { sx = -sx; sz = -sz; } // follow closest direction
+        hx += sx * w; hz += sz * w;
+      }
+      const hl = Math.hypot(hx, hz);
+      if (hl > 0.001) {
+        hx /= hl; hz /= hl;
+        yawErr = angleDiff(Math.atan2(hz, hx), car.yaw); // + = road bends left
+      }
+      let steer = -yawErr * 2.0; // steer<0 turns left (+yaw), so invert
+      const q0 = this.world.net.query(car.x, car.z);
+      if (q0[3] >= 0) {
+        const seg = this.world.net.segs[q0[3]];
+        let sx = seg.bx - seg.ax, sz = seg.bz - seg.az;
+        const l = Math.hypot(sx, sz) || 1; sx /= l; sz /= l;
+        if (sx * fx + sz * fz < 0) { sx = -sx; sz = -sz; }
+        const rx = car.x - seg.ax, rz = car.z - seg.az;
+        const lat = sx * rz - sz * rx; // + = car left of center line
+        steer += lat * 0.055;
+      }
+      this.auto.steer = damp(this.auto.steer, clamp(steer, -1, 1), 9, dt);
+    }
+
+    // --- speed: cruise target, eased down in curves via steer demand ---
+    if (s.autoSpeed) {
+      const steerNorm = Math.abs(this.car.wheels[0].steerAngle) / Math.max(0.2, s.tuneSteerMax * DEG);
+      const vT = (s.cruiseSpeed / 3.6) * clamp(1.05 - steerNorm * 1.15, 0.35, 1);
+      const err = vT - car.speed;
+      this.auto.throttle = clamp(err * 0.3, 0, 1);
+      this.auto.brake = car.speed > vT + 1.2 ? clamp((car.speed - vT) * 0.14, 0, 0.75) : 0;
+    }
+  }
+
   private lastRatio = 0;
   private lastVw = 0;
   private lastVh = 0;
@@ -600,6 +665,15 @@ export class Game {
     ci.clutchKick = fc ? false : inp.clutchKick;
     ci.shiftUp = inp.shiftUp;
     ci.shiftDown = inp.shiftDown;
+    // autopilot fills in whenever the driver leaves that axis untouched
+    if (this.auto.active && !fc) {
+      const s = this.settings.data;
+      if (s.autoSpeed && inp.throttle < 0.12 && inp.brake < 0.12) {
+        ci.throttle = Math.max(ci.throttle, this.auto.throttle);
+        ci.brake = Math.max(ci.brake, this.auto.brake);
+      }
+      if (s.autoSteer && Math.abs(inp.steer) < 0.15) ci.steer = this.auto.steer;
+    }
     // shift edges must be consumed by exactly ONE physics substep per frame
     inp.shiftUp = false;
     inp.shiftDown = false;
@@ -758,6 +832,9 @@ export class Game {
     // systems
     this.skids.update(dt);
     this.particles.update(dt);
+
+    // autopilot (after physics consumed this frame's input, computes next)
+    this.updateAuto(dt);
 
     // audio (frame-rate based params)
     const rpmNorm = clamp((this.car.rpm - 900) / (7600 - 900), 0, 1);

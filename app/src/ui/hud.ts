@@ -18,6 +18,8 @@ export class Hud {
   private toastEl: HTMLDivElement;
   private gearEl: HTMLDivElement;
   private camEl: HTMLDivElement;
+  private autoEl: HTMLDivElement;
+  private autoTxt = '';
   private minimap: HTMLCanvasElement;
   private toastTimer = 0;
   private segData: number[] = [];
@@ -51,6 +53,7 @@ export class Hud {
     this.lapEl = wrap('hud-lap', '');
     this.fpsEl = wrap('hud-fps', '');
     this.camEl = wrap('hud-cam', '');
+    this.autoEl = wrap('hud-auto', '');
     this.toastEl = wrap('hud-toast', '');
 
     this.minimap = document.createElement('canvas');
@@ -73,6 +76,14 @@ export class Hud {
     this.camEl.textContent = s;
     this.camEl.style.opacity = '1';
     setTimeout(() => { this.camEl.style.opacity = '0.55'; }, 1400);
+  }
+
+  /** driver-assistance pill: '' hides */
+  setAuto(label: string) {
+    if (label === this.autoTxt) return;
+    this.autoTxt = label;
+    this.autoEl.textContent = label;
+    this.autoEl.style.opacity = label ? '1' : '0';
   }
 
   setMinimapSegs(data: number[]) { this.segData = data; }
@@ -264,6 +275,12 @@ const CSS = `
 .hud-cam {
   left: 50%; top: calc(10px + var(--safe-t)); transform: translateX(-50%);
   font-size: 12px; letter-spacing: .3em; color: rgba(255,255,255,.8); transition: opacity .5s;
+}
+.hud-auto {
+  left: 50%; top: calc(32px + var(--safe-t)); transform: translateX(-50%);
+  font-size: 11px; font-weight: 800; letter-spacing: .22em; color: #0f131a;
+  background: rgba(77,210,255,0.85); border-radius: 999px; padding: 3px 12px;
+  opacity: 0; transition: opacity .3s;
 }
 .hud-toast {
   left: 50%; bottom: 26%; transform: translateX(-50%);
