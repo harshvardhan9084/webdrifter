@@ -370,7 +370,7 @@ export class Menus {
     g.strokeStyle = 'rgba(150,165,185,0.55)';
     g.lineWidth = 1;
     g.beginPath();
-    for (let i = 0; i < segs.length; i += 7) {
+    for (let i = 0; i < segs.length; i += 8) {
       g.moveTo(sx(segs[i]), sz(segs[i + 2]));
       g.lineTo(sx(segs[i + 3]), sz(segs[i + 5]));
     }

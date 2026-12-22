@@ -17,6 +17,8 @@ export interface GroundSample {
   surf: number;   // SURF_*
   roadW?: number;  // asphalt weight (road ribbons)
   lotW?: number;   // asphalt weight (flat lots)
+  roadDist?: number; // lateral distance to nearest road center (meters)
+  roadPhase?: number; // along-road arc position (meters) — dash phases
 }
 
 /** Base terrain height (roads/zones NOT applied). */
@@ -47,7 +49,7 @@ export class World {
   /** Full ground query: height + surface + asphalt weights. Reuses `out`. */
   ground(x: number, z: number, out: GroundSample): void {
     const hT = this.terrain(x, z);
-    const [d, ry] = this.net.query(x, z);
+    const [d, ry, , , ph] = this.net.query(x, z);
     const halfW = 5.5;
     const roadW = 1 - smoothstep(halfW - 0.5, halfW + 3.5, d);
     const [zw, zy] = zoneBlend(x, z, this.terrain);
@@ -57,6 +59,8 @@ export class World {
     out.h = h;
     out.roadW = roadW;
     out.lotW = zw;
+    out.roadDist = d;
+    out.roadPhase = ph;
     if (roadW > 0.55) out.surf = SURF_ROAD;
     else if (zw > 0.55) out.surf = SURF_LOT;
     else if (roadW > 0.02 || zw > 0.02) out.surf = SURF_DIRT;
@@ -64,8 +68,8 @@ export class World {
   }
 
   /** Vertex color for the terrain mesh (linear space 0..1). */
-  colorAt(x: number, z: number, h: number, slope: number, surf: number, out: { r: number; g: number; b: number }): void {
-    colorFor(x, z, h, slope, surf, out);
+  colorAt(x: number, z: number, h: number, slope: number, gs: GroundSample, out: { r: number; g: number; b: number }): void {
+    colorFor(x, z, h, slope, gs, out);
   }
 
   pack(): WorldPack {
@@ -88,17 +92,35 @@ export class World {
 export type WorldPack = { roads: RoadPack; zones: Float32Array };
 
 /** Vertex color rules — module level so the worker reuses identical logic. */
-export function colorFor(x: number, z: number, h: number, slope: number, surf: number, out: { r: number; g: number; b: number }): void {
+export function colorFor(x: number, z: number, h: number, slope: number, gs: GroundSample, out: { r: number; g: number; b: number }): void {
   const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.14 - 0.07;
-  if (surf === SURF_ROAD) {
-    out.r = 0.16 + v * 0.2; out.g = 0.165 + v * 0.2; out.b = 0.185 + v * 0.2;
+  if (gs.surf === SURF_ROAD) {
+    // asphalt with patch noise + darker wheel-track wear bands at +-1.55m
+    const patch = hash2(Math.floor(x * 0.09), Math.floor(z * 0.09), 41) * 0.055;
+    const rd = gs.roadDist ?? 99;
+    const wear = Math.max(0, 1 - Math.abs(rd - 1.55) / 0.95) * 0.05;
+    const base = 0.15 + patch + v * 0.5 - wear;
+    out.r = base * 1.02; out.g = base * 1.05; out.b = base * 1.16;
     return;
   }
-  if (surf === SURF_LOT) {
-    out.r = 0.19 + v * 0.2; out.g = 0.195 + v * 0.2; out.b = 0.21 + v * 0.2;
+  if (gs.surf === SURF_LOT) {
+    const patch = hash2(Math.floor(x * 0.09), Math.floor(z * 0.09), 41) * 0.055;
+    const base = 0.175 + patch + v * 0.5;
+    out.r = base * 1.02; out.g = base * 1.05; out.b = base * 1.16;
     return;
   }
-  if (surf === SURF_DIRT) {
+  if (gs.surf === SURF_DIRT) {
+    const rw = gs.roadW ?? 0;
+    if (rw > 0.02) {
+      // gravel shoulder: blends from asphalt-grey near the tarmac to earthy
+      const t = clamp((rw - 0.02) * 2.2, 0, 1);
+      const dry = hash2(Math.floor(x * 0.2), Math.floor(z * 0.2), 31);
+      const r0 = 0.4 + dry * 0.09, g0 = 0.34 + dry * 0.07, b0 = 0.235;
+      out.r = lerp(r0, 0.3, t) + v * 0.4;
+      out.g = lerp(g0, 0.305, t) + v * 0.4;
+      out.b = lerp(b0, 0.315, t) + v * 0.4;
+      return;
+    }
     const dry = hash2(Math.floor(x * 0.2), Math.floor(z * 0.2), 31);
     out.r = 0.42 + dry * 0.1; out.g = 0.35 + dry * 0.08; out.b = 0.24;
     return;
@@ -144,7 +166,7 @@ export class PackedGround {
   }
 
   ground(x: number, z: number, out: GroundSample): void {
-    const [d, ry] = RoadNetwork.packedQuery(this.roads, x, z);
+    const [d, ry, , , ph] = RoadNetwork.packedQuery(this.roads, x, z);
     const halfW = 5.5;
     const roadW = 1 - smoothstep(halfW - 0.5, halfW + 3.5, d);
     // zone blend
@@ -174,6 +196,8 @@ export class PackedGround {
     out.h = h;
     out.roadW = roadW;
     out.lotW = zw;
+    out.roadDist = d;
+    out.roadPhase = ph;
     if (roadW > 0.55) out.surf = SURF_ROAD;
     else if (zw > 0.55) out.surf = SURF_LOT;
     else if (roadW > 0.02 || zw > 0.02) out.surf = SURF_DIRT;

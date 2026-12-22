@@ -140,7 +140,7 @@ export class ChunkManager {
     const geo = buildChunk(
       {
         ground: (x, z, out) => this.fallbackSampler!.ground(x, z, out),
-        colorAt: (x, z, h, slope, surf, out) => colorFor(x, z, h, slope, surf, out),
+        colorAt: (x, z, h, slope, gs, out) => colorFor(x, z, h, slope, gs, out),
       },
       cx, cz, segs,
     );

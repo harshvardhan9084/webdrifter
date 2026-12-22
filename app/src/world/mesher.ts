@@ -6,7 +6,7 @@ import { GroundSample } from './world';
 
 export interface MesherSampler {
   ground(x: number, z: number, out: GroundSample): void;
-  colorAt(x: number, z: number, h: number, slope: number, surf: number, out: { r: number; g: number; b: number }): void;
+  colorAt(x: number, z: number, h: number, slope: number, gs: GroundSample, out: { r: number; g: number; b: number }): void;
 }
 
 export interface ChunkGeo {
@@ -27,19 +27,27 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
   // height grid
   const H = new Float32Array(n * n);
   const S = new Uint8Array(n * n); // surf
-  const gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0 };
+  const D = new Float32Array(n * n); // roadDist
+  const PH = new Float32Array(n * n); // roadPhase
+  const RW = new Float32Array(n * n); // roadW
+  const gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0, roadDist: 0, roadPhase: 0 };
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = x0 + i * cell;
       const z = z0 + j * cell;
       sampler.ground(x, z, gs);
-      H[j * n + i] = gs.h;
-      S[j * n + i] = gs.surf;
+      const idx = j * n + i;
+      H[idx] = gs.h;
+      S[idx] = gs.surf;
+      D[idx] = gs.roadDist ?? 99;
+      PH[idx] = gs.roadPhase ?? 0;
+      RW[idx] = gs.roadW ?? 0;
     }
   }
 
   // colors
   const col = { r: 0, g: 0, b: 0 };
+  const gs2: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0, roadDist: 0, roadPhase: 0 };
   const totalVerts = n * n + (n * 4 - 4); // grid + skirt
   const positions = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
@@ -56,7 +64,8 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
       const hz1 = H[Math.min(j + 1, n - 1) * n + i];
       const hz0 = H[Math.max(j - 1, 0) * n + i];
       const slope = Math.min(1, (Math.abs(hx1 - hx0) + Math.abs(hz1 - hz0)) / (2 * cell) / 1.2);
-      sampler.colorAt(x, z, h, slope, S[idx], col);
+      gs2.h = h; gs2.surf = S[idx]; gs2.roadDist = D[idx]; gs2.roadPhase = PH[idx]; gs2.roadW = RW[idx];
+      sampler.colorAt(x, z, h, slope, gs2, col);
       positions[idx * 3] = x;
       positions[idx * 3 + 1] = h;
       positions[idx * 3 + 2] = z;

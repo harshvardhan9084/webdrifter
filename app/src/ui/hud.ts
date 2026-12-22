@@ -200,7 +200,7 @@ export class Hud {
     g.lineWidth = 2;
     const d = this.segData;
     g.beginPath();
-    for (let i = 0; i < d.length; i += 7) {
+    for (let i = 0; i < d.length; i += 8) {
       g.moveTo(tx(d[i]), tz(d[i + 2]));
       g.lineTo(tx(d[i + 3]), tz(d[i + 5]));
     }

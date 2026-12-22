@@ -11,6 +11,7 @@ import { clamp, damp, fmtTime } from '../core/mathx';
 import { World } from '../world/world';
 import { generateZoneRoads, findSpawn, ZONES } from '../world/zones';
 import { ChunkManager } from '../world/chunks';
+import { RoadMarkings } from '../world/markings';
 import { Props } from '../world/props';
 import { CarState, makeCar, stepCar, CarInput, CarTuning, DEFAULT_TUNING } from '../vehicle/carphys';
 import { buildCar, CarVisual } from '../render/carmodel';
@@ -44,6 +45,7 @@ export class Game {
   world: World;
   pack: ReturnType<World['pack']>;
   chunks: ChunkManager;
+  markings: RoadMarkings;
   props: Props;
   // vehicle
   car: CarState;
@@ -119,6 +121,8 @@ export class Game {
     onBoot(0.45, 'STREAMING TERRAIN');
     this.chunks = new ChunkManager(this.world, this.pack);
     this.scene.add(this.chunks.group);
+    this.markings = new RoadMarkings(this.world.net);
+    this.scene.add(this.markings.group);
 
     this.props = new Props(this.world, settings.data.vegetation);
     this.scene.add(this.props.group);
@@ -742,6 +746,8 @@ export class Game {
     // world streaming (chunk manager self-throttles)
     const viewDist = s.fogDistance + 120;
     this.chunks.update(this.car.x, this.car.z, viewDist, s.terrainLod);
+    // lane paint follows the live chunk set (one overlay built per frame max)
+    this.markings.update(this.chunks.keys());
     // props rebuild when the chunk set changed
     const keyStr = `${Math.floor(this.car.x / 128)},${Math.floor(this.car.z / 128)}|${this.chunks.chunksLive}`;
     if (keyStr !== this.lastChunkKeys) {

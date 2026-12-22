@@ -14,10 +14,11 @@ export interface RoadSeg {
   ax: number; ay: number; az: number;
   bx: number; by: number; bz: number;
   w: number;
+  cum: number;   // arc length from the polyline start (drives dash phases)
 }
 
 export interface RoadPack {
-  segs: Float32Array;   // stride 7: ax,ay,az,bx,by,bz,w
+  segs: Float32Array;   // stride 8: ax,ay,az,bx,by,bz,w,cum
   cellKeys: Int32Array; // CSR: sorted unique cell keys
   cellStarts: Int32Array;
   cellIdx: Int32Array;
@@ -61,12 +62,13 @@ function subdivBezier(ax: number, az: number, cx: number, cz: number, bx: number
 
 function polylineToSegs(pl: Polyline, out: RoadSeg[]) {
   const n = pl.pts.length / 3;
+  let acc = 0;
   for (let i = 0; i < n - 1; i++) {
-    out.push({
-      ax: pl.pts[i * 3], ay: pl.pts[i * 3 + 1], az: pl.pts[i * 3 + 2],
-      bx: pl.pts[(i + 1) * 3], by: pl.pts[(i + 1) * 3 + 1], bz: pl.pts[(i + 1) * 3 + 2],
-      w: pl.width,
-    });
+    const ax = pl.pts[i * 3], ay = pl.pts[i * 3 + 1], az = pl.pts[i * 3 + 2];
+    const bx = pl.pts[(i + 1) * 3], by = pl.pts[(i + 1) * 3 + 1], bz = pl.pts[(i + 1) * 3 + 2];
+    const len = Math.hypot(bx - ax, bz - az);
+    out.push({ ax, ay, az, bx, by, bz, w: pl.width, cum: acc });
+    acc += len;
   }
 }
 
@@ -100,10 +102,11 @@ export class RoadNetwork {
     }
   }
 
-  /** Nearest road distance + interpolated elevation. Returns [dist, y, t, segIdx]; dist<0 none. */
-  query(x: number, z: number): [number, number, number, number] {
+  /** Nearest road distance + interpolated elevation + along-road phase.
+      Returns [dist, y, t, segIdx, phase]; dist<0 none. */
+  query(x: number, z: number): [number, number, number, number, number] {
     const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
-    let bestD = Infinity, bestY = 0, bestT = 0, bestI = -1;
+    let bestD = Infinity, bestY = 0, bestT = 0, bestI = -1, bestPhase = 0;
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
         const arr = this.hash.get(RoadNetwork.key(cx + ox, cz + oz));
@@ -122,11 +125,12 @@ export class RoadNetwork {
             bestY = s.ay + (s.by - s.ay) * t;
             bestT = t;
             bestI = i;
+            bestPhase = s.cum + Math.sqrt(len2) * t;
           }
         }
       }
     }
-    return [bestD, bestY, bestT, bestI];
+    return [bestD, bestY, bestT, bestI, bestPhase];
   }
 
   /** Heading (radians) of nearest segment at query point — for spawn/respawn. */
@@ -137,7 +141,7 @@ export class RoadNetwork {
     return Math.atan2(s.bz - s.az, s.bx - s.ax);
   }
 
-  /** All segments whose AABB intersects the square (x,z,radius) — for minimap drawing. */
+  /** All segments whose AABB intersects the square (x,z,radius) — minimap/markings. */
   collectNear(x: number, z: number, r: number, out: number[]): void {
     const seen = new Set<number>();
     const x0 = Math.floor((x - r) / CELL), x1 = Math.floor((x + r) / CELL);
@@ -153,7 +157,7 @@ export class RoadNetwork {
           // quick AABB reject
           if (Math.max(s.ax, s.bx) < x - r || Math.min(s.ax, s.bx) > x + r) continue;
           if (Math.max(s.az, s.bz) < z - r || Math.min(s.az, s.bz) > z + r) continue;
-          out.push(s.ax, s.ay, s.az, s.bx, s.by, s.bz, s.w);
+          out.push(s.ax, s.ay, s.az, s.bx, s.by, s.bz, s.w, s.cum);
         }
       }
     }
@@ -161,12 +165,12 @@ export class RoadNetwork {
 
   pack(): RoadPack {
     const n = this.segs.length;
-    const segs = new Float32Array(n * 7);
+    const segs = new Float32Array(n * 8);
     for (let i = 0; i < n; i++) {
       const s = this.segs[i];
-      segs[i * 7] = s.ax; segs[i * 7 + 1] = s.ay; segs[i * 7 + 2] = s.az;
-      segs[i * 7 + 3] = s.bx; segs[i * 7 + 4] = s.by; segs[i * 7 + 5] = s.bz;
-      segs[i * 7 + 6] = s.w;
+      segs[i * 8] = s.ax; segs[i * 8 + 1] = s.ay; segs[i * 8 + 2] = s.az;
+      segs[i * 8 + 3] = s.bx; segs[i * 8 + 4] = s.by; segs[i * 8 + 5] = s.bz;
+      segs[i * 8 + 6] = s.w; segs[i * 8 + 7] = s.cum;
     }
     // CSR over hash cells
     const keys = [...this.hash.keys()].sort((a, b) => a - b);
@@ -189,10 +193,10 @@ export class RoadNetwork {
   }
 
   /** Query on packed data (worker side). Same semantics as query(). */
-  static packedQuery(pack: RoadPack, x: number, z: number): [number, number, number, number] {
+  static packedQuery(pack: RoadPack, x: number, z: number): [number, number, number, number, number] {
     const cell = pack.cellSize;
     const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
-    let bestD = Infinity, bestY = 0, bestT = 0, bestI = -1;
+    let bestD = Infinity, bestY = 0, bestT = 0, bestI = -1, bestPhase = 0;
     // binary search for key
     const seek = (key: number): number => {
       let lo = 0, hi = pack.cellKeys.length - 1;
@@ -209,20 +213,24 @@ export class RoadNetwork {
         const ki = seek(RoadNetwork.key(cx + ox, cz + oz));
         if (ki < 0) continue;
         for (let ii = pack.cellStarts[ki]; ii < pack.cellStarts[ki + 1]; ii++) {
-          const i = pack.cellIdx[ii] * 7;
+          const i = pack.cellIdx[ii] * 8;
           const ax = segs[i], ay = segs[i + 1], az = segs[i + 2];
           const bx = segs[i + 3], by = segs[i + 4], bz = segs[i + 5];
+          const cum = segs[i + 7];
           const dx = bx - ax, dz = bz - az;
           const len2 = dx * dx + dz * dz;
           let t = len2 > 0 ? ((x - ax) * dx + (z - az) * dz) / len2 : 0;
           t = t < 0 ? 0 : t > 1 ? 1 : t;
           const px = ax + dx * t, pz = az + dz * t;
           const d = Math.hypot(x - px, z - pz);
-          if (d < bestD) { bestD = d; bestY = ay + (by - ay) * t; bestT = t; bestI = i; }
+          if (d < bestD) {
+            bestD = d; bestY = ay + (by - ay) * t; bestT = t; bestI = i;
+            bestPhase = cum + Math.sqrt(len2) * t;
+          }
         }
       }
     }
-    return [bestD, bestY, bestT, bestI];
+    return [bestD, bestY, bestT, bestI, bestPhase];
   }
 }
 
