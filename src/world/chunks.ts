@@ -25,6 +25,7 @@ export class ChunkManager {
   private gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0 };
   private col = { r: 0, g: 0, b: 0 };
   private lastCarKey = '';
+  private lastLod: 0 | 1 | 2 = 1;
   private requestId = 0;
   private workerFailed = false;
 
@@ -59,7 +60,7 @@ export class ChunkManager {
 
   /** Choose segments-per-chunk for a distance ring. */
   private segsFor(dist: number, lod: 0 | 1 | 2): number {
-    if (dist > 620) return 16;
+    if (dist > 620) return Math.max(8, TERRAIN_SEG[lod] >> 1); // far ring follows the LOD dial too
     return TERRAIN_SEG[lod];
   }
 
@@ -70,10 +71,13 @@ export class ChunkManager {
     const cczPrev = this.lastCarKey ? parseInt(this.lastCarKey.split(',')[1]) : NaN;
     const moved = ccx !== ccxPrev || ccz !== cczPrev;
     this.lastCarKey = this.key(ccx, ccz);
+    // a live TERRAIN MESH change must rescan immediately, not wait for movement
+    const lodChanged = lod !== this.lastLod;
+    this.lastLod = lod;
 
     const reach = Math.ceil((viewDist + 120) / CHUNK_SIZE);
     const want = new Map<string, number>(); // key -> segs desired
-    if (moved || this.queue.length === 0) {
+    if (moved || lodChanged || this.queue.length === 0) {
       for (let ox = -reach; ox <= reach; ox++) {
         for (let oz = -reach; oz <= reach; oz++) {
           const cx = ccx + ox, cz = ccz + oz;
@@ -167,11 +171,6 @@ export class ChunkManager {
     entry.mesh.geometry.dispose();
     this.chunks.delete(key);
     this.chunksLive = this.chunks.size;
-  }
-
-  /** Ground height/surf at a point (uses live world object — fast path). */
-  sampleGround(x: number, z: number, out: GroundSample) {
-    this.world.ground(x, z, out);
   }
 
   setMaterial(m: THREE.Material) {
