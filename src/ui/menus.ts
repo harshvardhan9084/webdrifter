@@ -26,6 +26,7 @@ export class Menus {
   open = false;
   private listenBind: BindAction | null = null;
   private bindHandler: ((e: KeyboardEvent) => void) | null = null;
+  private settingsTab: 'gfx' | 'cam' | 'input' | 'hud' | 'audio' = 'gfx';
 
   constructor(private store: SettingsStore, private cb: MenuCallbacks) {
     this.root = document.createElement('div');
@@ -114,7 +115,7 @@ export class Menus {
     const body = el('div', 'wd-body');
     this.panel.appendChild(body);
 
-    let tab: 'gfx' | 'cam' | 'input' | 'hud' | 'audio' = 'gfx';
+    let tab = this.settingsTab;
     const renderTab = () => {
       body.innerHTML = '';
       if (tab === 'gfx') {
@@ -196,7 +197,7 @@ export class Menus {
     };
     const mkTab = (label: string, key: typeof tab) => {
       const b = el('button', 'wd-tabbtn' + (tab === key ? ' wd-on' : ''), label);
-      b.addEventListener('click', () => { tab = key; renderTab(); });
+      b.addEventListener('click', () => { this.settingsTab = key; tab = key; renderTab(); });
       tabs.appendChild(b);
     };
     mkTab('GRAPHICS', 'gfx'); mkTab('CAMERA', 'cam'); mkTab('INPUT', 'input'); mkTab('HUD', 'hud'); mkTab('AUDIO', 'audio');
