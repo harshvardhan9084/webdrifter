@@ -49,6 +49,9 @@ export class PostFX {
   private vg: ShaderPass | null = null;
   private fxaa: ShaderPass | null = null;
   private key = '';
+  private w = 0;
+  private h = 0;
+  private dpr = 1;
 
   constructor(private scene: THREE.Scene, private camera: THREE.PerspectiveCamera, private renderer: THREE.WebGLRenderer) {}
 
@@ -62,6 +65,7 @@ export class PostFX {
     this.key = key;
     if (!bloomOn && !vignette && !grain && !fxaa) {
       this.composer = null; // direct render path
+      this.bloom = this.vg = this.fxaa = null;
       return;
     }
     const composer = new EffectComposer(this.renderer);
@@ -85,9 +89,13 @@ export class PostFX {
     } else this.fxaa = null;
     composer.addPass(new OutputPass());
     this.composer = composer;
+    // a fresh composer's internal targets are tiny (bloom is built at 256²) —
+    // size it to the real viewport immediately, not on the next resize event
+    this.setSize(this.w, this.h, this.dpr);
   }
 
   setSize(w: number, h: number, dpr: number) {
+    this.w = w; this.h = h; this.dpr = dpr;
     if (!this.composer) return;
     this.composer.setSize(w, h);
     const pw = Math.floor(w * dpr), ph = Math.floor(h * dpr);

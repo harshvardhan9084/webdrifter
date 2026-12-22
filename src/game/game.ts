@@ -670,9 +670,10 @@ export class Game {
     this.audio.setHorn(inp.horn && !this.paused);
 
     // render
-    if (!this.paused || this.photoMode) {
-      this.postfx.configure(s.bloom && s.materials > 0, s.vignette, s.grain, s.fxaa, this.time);
-    }
+    // configure() every frame: the chain only rebuilds when the combination
+    // changes, and settings can only be touched while paused — the old
+    // `!paused` gate made bloom/vignette/grain/fxaa toggles appear dead.
+    this.postfx.configure(s.bloom && s.materials > 0, s.vignette, s.grain, s.fxaa, this.time);
     this.postfx.render(dt);
 
     // HUD

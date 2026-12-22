@@ -111,13 +111,14 @@ export class Menus {
         body.appendChild(range('VEGETATION', 0, 1, 0.05, () => s.vegetation, (v) => this.store.set('vegetation', v)));
         body.appendChild(range('PARTICLES', 0, 1, 0.05, () => s.particles, (v) => this.store.set('particles', v)));
         body.appendChild(selectRow('SKID MARKS', ['OFF', 'FADING', 'PERSIST'], () => s.skidMarks, (v) => this.store.set('skidMarks', v as 0 | 1 | 2)));
-        body.appendChild(toggleRow('BLOOM', () => s.bloom, (v) => this.store.set('bloom', v)));
+        body.appendChild(toggleRow('BLOOM', () => s.bloom, (v) => this.store.set('bloom', v), s.materials === 0 ? 'NEEDS MATERIALS > FLAT' : undefined));
         body.appendChild(toggleRow('VIGNETTE', () => s.vignette, (v) => this.store.set('vignette', v)));
         body.appendChild(toggleRow('FILM GRAIN', () => s.grain, (v) => this.store.set('grain', v)));
         body.appendChild(toggleRow('FXAA', () => s.fxaa, (v) => this.store.set('fxaa', v)));
         body.appendChild(toggleRow('DYN. RESOLUTION', () => s.dynamicRes, (v) => this.store.set('dynamicRes', v)));
-        body.appendChild(range('TIME OF DAY', 0, 24, 0.25, () => s.dayTime, (v) => this.store.set('dayTime', v)));
-        body.appendChild(toggleRow('DAY CYCLE', () => s.dayCycle, (v) => this.store.set('dayCycle', v)));
+        // while DAY CYCLE animates, the slider's stored value goes stale — show it as AUTO
+        body.appendChild(toggleRow('DAY CYCLE', () => s.dayCycle, (v) => { this.store.set('dayCycle', v); this.showSettings(); }));
+        body.appendChild(range('TIME OF DAY', 0, 24, 0.25, () => s.dayTime, (v) => this.store.set('dayTime', v), undefined, s.dayCycle ? 'AUTO — DAY CYCLE ON' : undefined));
       }
       if (tab === 'cam') {
         body.appendChild(range('FIELD OF VIEW', 55, 100, 1, () => s.fov, (v) => this.store.set('fov', v)));
@@ -300,14 +301,18 @@ function backBtn(fn: () => void): HTMLElement {
   return b;
 }
 
-function range(label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, fmt?: (v: number) => string): HTMLElement {
+function range(label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, fmt?: (v: number) => string, disabledNote?: string): HTMLElement {
   const row = el('div', 'wd-row wd-sliderow');
   row.appendChild(el('span', 'wd-label', label));
   const input = document.createElement('input');
   input.type = 'range';
   input.min = String(min); input.max = String(max); input.step = String(step);
   input.value = String(get());
-  const val = el('span', 'wd-val', fmt ? fmt(get()) : String(get()));
+  const val = el('span', 'wd-val', disabledNote ?? (fmt ? fmt(get()) : String(get())));
+  if (disabledNote) {
+    input.disabled = true;
+    row.classList.add('wd-disabled');
+  }
   let debounce = 0;
   input.addEventListener('input', () => {
     const v = Number(input.value);
@@ -333,14 +338,19 @@ function selectRow(label: string, options: string[], get: () => number, set: (v:
   return row;
 }
 
-function toggleRow(label: string, get: () => boolean, set: (v: boolean) => void): HTMLElement {
+function toggleRow(label: string, get: () => boolean, set: (v: boolean) => void, disabledNote?: string): HTMLElement {
   const row = el('div', 'wd-row');
-  row.appendChild(el('span', 'wd-label', label));
+  row.appendChild(el('span', 'wd-label', disabledNote ? `${label} ·` : label));
   const seg = el('div', 'wd-seg');
-  const off = el('button', 'wd-segbtn' + (!get() ? ' wd-on' : ''), 'OFF');
-  const on = el('button', 'wd-segbtn' + (get() ? ' wd-on' : ''), 'ON');
-  off.addEventListener('click', () => { set(false); off.classList.add('wd-on'); on.classList.remove('wd-on'); });
-  on.addEventListener('click', () => { set(true); on.classList.add('wd-on'); off.classList.remove('wd-on'); });
+  const off = el('button', 'wd-segbtn' + (disabledNote || !get() ? ' wd-on' : ''), disabledNote ?? 'OFF');
+  const on = el('button', 'wd-segbtn' + (!disabledNote && get() ? ' wd-on' : ''), 'ON');
+  if (disabledNote) {
+    off.classList.add('wd-disabled');
+    on.classList.add('wd-disabled');
+  } else {
+    off.addEventListener('click', () => { set(false); off.classList.add('wd-on'); on.classList.remove('wd-on'); });
+    on.addEventListener('click', () => { set(true); on.classList.add('wd-on'); off.classList.remove('wd-on'); });
+  }
   seg.appendChild(off); seg.appendChild(on);
   row.appendChild(seg);
   return row;
@@ -386,6 +396,9 @@ const MENU_CSS = `
   border: 1px solid rgba(255,255,255,0.12); border-radius: 9px; cursor: pointer; min-width: 48px;
 }
 .wd-segbtn.wd-on { background: rgba(77,210,255,0.15); color: #4dd2ff; border-color: rgba(77,210,255,0.45); }
+.wd-disabled { opacity: 0.45; }
+.wd-disabled input[type=range] { pointer-events: none; }
+.wd-segbtn.wd-disabled { cursor: default; }
 .wd-swatches { display: flex; gap: 8px; flex-wrap: wrap; }
 .wd-swatch {
   width: 30px; height: 30px; border-radius: 8px; cursor: pointer;
