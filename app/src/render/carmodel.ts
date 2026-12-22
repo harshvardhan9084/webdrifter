@@ -64,12 +64,14 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
   const headLights = box(0.06, 0.1, 1.4, 2.26, 0.6, 0, headMat);
   bodyGroup.add(headLights);
 
-  // wheels
+  // wheels — axle along Z (car forward is +X, so the hub axis must point
+  // LEFT). The old rotateZ(PI/2) put the axle along X: every tyre rendered
+  // rolled across the car (visually rotated 90°) even though physics was fine.
   const wheels: THREE.Group[] = [];
   const tireGeo = new THREE.CylinderGeometry(0.335, 0.335, 0.26, 14);
-  tireGeo.rotateZ(Math.PI / 2);
+  tireGeo.rotateX(Math.PI / 2);
   const rimGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.27, 8);
-  rimGeo.rotateZ(Math.PI / 2);
+  rimGeo.rotateX(Math.PI / 2);
   const tireMat = new THREE.MeshLambertMaterial({ color: 0x17181c });
   const rimMat = new THREE.MeshLambertMaterial({ color: 0xb9bec7 });
   const POS = [

@@ -369,15 +369,24 @@ export class Game {
     this.hud.setMinimapSegs(this.segsForMinimap());
   }
 
+  private lastRatio = 0;
+  private lastVw = 0;
+  private lastVh = 0;
   private applyPixelRatio() {
     const s = this.settings.data;
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    const scale = s.renderScale * this.govScale;
-    this.renderer.setPixelRatio(dpr * scale);
-    this.renderer.setSize(orient.vw, orient.vh);
-    this.camera.aspect = orient.vw / orient.vh;
+    const ratio = dpr * s.renderScale * this.govScale;
+    const w = orient.vw, h = orient.vh;
+    // resizing the drawing buffer reallocates it and shows a 1-frame black
+    // flash; the thermal governor used to oscillate ±2-4% around its FPS
+    // target, flashing every ~2.5s. Skip when nothing actually changed.
+    if (ratio === this.lastRatio && w === this.lastVw && h === this.lastVh) return;
+    this.lastRatio = ratio; this.lastVw = w; this.lastVh = h;
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(w, h, false); // CSS owns the canvas box (rotation-safe)
+    this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.postfx.setSize(orient.vw, orient.vh, dpr * scale);
+    this.postfx.setSize(w, h, ratio);
   }
 
   private resize() {
@@ -780,17 +789,20 @@ export class Game {
       this.bench.n++;
       if (this.bench.t > 5) this.finishBenchmark();
     } else {
-      // thermal governor
+      // thermal governor — wide deadband + quantized steps so the render
+      // scale only changes when the device REALLY can't hold the target
+      // (each change reallocates the drawing buffer: visible as a flash)
       this.govTimer += dt;
-      if (this.govTimer > 2.5) {
+      if (this.govTimer > 4) {
         this.govTimer = 0;
         if (s.dynamicRes && !this.photoMode) {
           const target = this.touchDevice ? 46 : 56;
-          if (this.fpsAvg < target - 5 && this.govScale > 0.55) {
-            this.govScale = Math.max(0.55, this.govScale * 0.96);
-            this.applyPixelRatio();
-          } else if (this.fpsAvg > target + 6 && this.govScale < 1) {
-            this.govScale = Math.min(1, this.govScale * 1.02);
+          let next = this.govScale;
+          if (this.fpsAvg < target - 7) next = Math.max(0.55, next * 0.96);
+          else if (this.fpsAvg > target + 8 && next < 1) next = Math.min(1, next * 1.04);
+          next = Math.round(next * 50) / 50;
+          if (next !== this.govScale) {
+            this.govScale = next;
             this.applyPixelRatio();
           }
         }
@@ -857,7 +869,8 @@ export class Game {
     for (let i = 0; i < 4; i++) {
       const vis = this.carVisual.wheels[i];
       const spin = (vis as unknown as { spin: THREE.Group }).spin;
-      spin.rotation.x = this.wheelSpin[i];
+      // axle is local +Z (car-left): forward roll (omega>0) spins about -Z
+      spin.rotation.z = -this.wheelSpin[i];
     }
   }
 
