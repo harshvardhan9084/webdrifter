@@ -29,6 +29,7 @@ import { DriftScoring } from './scoring';
 type BootProgress = (frac: number, msg: string) => void;
 
 const BENCH_KEY = 'webdrifter.benched.v1';
+const LAP_KEY = 'webdrifter.lapbest.v1';
 
 export class Game {
   // rendering
@@ -69,6 +70,8 @@ export class Game {
   private minimapTimer = 0;
   private brakeHold = 0;
   private photoCapLevel = false;
+  private currentZone = -1;
+  private lapMarker: THREE.Group;
   private lastMarkPos: { x: number; y: number; z: number }[] = [null, null, null, null].map(() => ({ x: 0, y: 0, z: 0 }));
   private lap = { active: false, current: 0, last: 0, best: 0, startX: 0, startZ: 0, dirX: 1, dirZ: 0, minTime: 12 };
   private smokeAcc = 0;
@@ -121,6 +124,21 @@ export class Game {
     // effects (were built but never attached to the scene)
     this.scene.add(this.skids.mesh);
     this.scene.add(this.particles.points);
+
+    // ---- lap start/finish marker (placed on circuit teleport) ----
+    this.lapMarker = new THREE.Group();
+    const lmMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const lmLine = new THREE.Mesh(new THREE.BoxGeometry(9, 0.06, 1.1), lmMat);
+    lmLine.position.y = 0.05;
+    this.lapMarker.add(lmLine);
+    for (const ps of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.7, 0.35), lmMat);
+      post.position.set(ps * 4.7, 0.85, 0);
+      this.lapMarker.add(post);
+    }
+    this.lapMarker.visible = false;
+    this.scene.add(this.lapMarker);
+    try { this.lap.best = parseFloat(localStorage.getItem(LAP_KEY) || '0') || 0; } catch { /* ignore */ }
 
     // ---- sky & lights ----
     this.sky = new Sky();
@@ -349,6 +367,7 @@ export class Game {
   // ================= gameplay =================
   teleport(zoneIdx: number) {
     const z = ZONES[zoneIdx];
+    this.currentZone = zoneIdx;
     this.audio.thump(0.5);
     if (z.kind === 'circuit') {
       const q = this.world.net.query(z.x, z.z - z.r * 0.55);
@@ -372,11 +391,36 @@ export class Game {
       }
       this.lap.active = true;
       this.lap.current = 0;
+      // visible start/finish line across the road
+      const o = { h: 0, surf: 0 };
+      this.world.ground(this.lap.startX, this.lap.startZ, o);
+      this.lapMarker.position.set(this.lap.startX, o.h, this.lap.startZ);
+      this.lapMarker.rotation.y = Math.atan2(this.lap.dirX, this.lap.dirZ);
+      this.lapMarker.visible = true;
       this.hud.toast('DRIFT CIRCUIT — LAP TIMER ON');
     } else {
-      const o = { h: 0, surf: 0 };
-      this.world.ground(z.x, z.z, o);
-      this.placeCar(z.x, z.z, o.h, 0);
+      this.lapMarker.visible = false;
+      if (z.kind === 'figure8') {
+        // the zone center sits between both loops (~114 m off-road) — spawn at
+        // the lower ribbon crossing instead, snapped onto the real road segment
+        const fx = z.x, fz = z.z - z.r * 0.71;
+        const q = this.world.net.query(fx, fz);
+        if (q[3] >= 0) {
+          const [, y, , i] = q;
+          const seg = this.world.net.segs[i];
+          let hx = seg.bx - seg.ax, hz = seg.bz - seg.az;
+          const l = Math.hypot(hx, hz) || 1; hx /= l; hz /= l;
+          this.placeCar(seg.ax, seg.az, y, Math.atan2(hz, hx));
+        } else {
+          const o = { h: 0, surf: 0 };
+          this.world.ground(fx, fz, o);
+          this.placeCar(fx, fz, o.h, 0.6);
+        }
+      } else {
+        const o = { h: 0, surf: 0 };
+        this.world.ground(z.x, z.z, o);
+        this.placeCar(z.x, z.z, o.h, 0);
+      }
       this.lap.active = false;
       this.hud.toast(z.label);
     }
@@ -414,8 +458,11 @@ export class Game {
 
   restart() {
     this.scoring.total = 0;
-    this.lap.active = false;
     this.lap.last = 0;
+    // re-arm the lap timer when restarting ON the circuit (used to disarm it)
+    const onCircuit = this.currentZone === 3;
+    this.lap.active = onCircuit;
+    if (onCircuit) this.lap.current = 0;
     this.respawn();
     this.touch?.setVisible(true);
   }
@@ -533,7 +580,10 @@ export class Game {
       const forward = (Math.cos(this.car.yaw) * this.lap.dirX + Math.sin(this.car.yaw) * this.lap.dirZ) > 0.15;
       if (near < 10 && forward && this.lap.current > this.lap.minTime) {
         this.lap.last = this.lap.current;
-        if (this.lap.best <= 0 || this.lap.current < this.lap.best) this.lap.best = this.lap.current;
+        if (this.lap.best <= 0 || this.lap.current < this.lap.best) {
+          this.lap.best = this.lap.current;
+          try { localStorage.setItem(LAP_KEY, String(this.lap.best)); } catch { /* ignore */ }
+        }
         this.lap.current = 0;
         this.hud.toast(`LAP ${fmtTime(this.lap.last)}`);
         this.audio.bankJingle();
