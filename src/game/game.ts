@@ -1,0 +1,739 @@
+// WEBDRIFTER — game orchestrator. Wires world, physics, render, audio, UI,
+// scoring, benchmark and thermal governor into one loop.
+
+import * as THREE from 'three';
+import { Loop } from '../core/loop';
+import { Input, InputState } from '../core/input';
+import { SettingsStore, isTouchDevice } from '../core/settings';
+import type { Settings } from '../core/settings';
+import { orient } from '../core/orient';
+import { clamp, damp, fmtTime } from '../core/mathx';
+import { World } from '../world/world';
+import { generateZoneRoads, findSpawn, ZONES } from '../world/zones';
+import { ChunkManager } from '../world/chunks';
+import { Props } from '../world/props';
+import { CarState, makeCar, stepCar, CarInput, CarTuning, DEFAULT_TUNING } from '../vehicle/carphys';
+import { buildCar, CarVisual } from '../render/carmodel';
+import { Sky } from '../render/sky';
+import { PostFX } from '../render/postfx';
+import { SkidMarks } from '../render/skids';
+import { Particles } from '../render/particles';
+import { CameraRig, CAM_LABEL } from '../cameras/rig';
+import { SynthAudio } from '../audio/synth';
+import { Hud } from '../ui/hud';
+import { TouchUI } from '../ui/touch';
+import { Menus, MenuCallbacks } from '../ui/menus';
+import { Telemetry } from '../ui/telemetry';
+import { DriftScoring } from './scoring';
+
+type BootProgress = (frac: number, msg: string) => void;
+
+const BENCH_KEY = 'webdrifter.benched.v1';
+
+export class Game {
+  // rendering
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera;
+  sky: Sky;
+  postfx: PostFX;
+  private fog: THREE.Fog;
+  // world
+  world: World;
+  pack: ReturnType<World['pack']>;
+  chunks: ChunkManager;
+  props: Props;
+  // vehicle
+  car: CarState;
+  tuning: CarTuning = { ...DEFAULT_TUNING };
+  carVisual: CarVisual;
+  private carInput: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false };
+  // systems
+  input: Input;
+  loop: Loop;
+  audio = new SynthAudio();
+  skids = new SkidMarks();
+  particles = new Particles();
+  hud: Hud;
+  touch: TouchUI | null = null;
+  menus: Menus;
+  telemetry: Telemetry;
+  scoring = new DriftScoring();
+  settings: SettingsStore;
+  rig: CameraRig;
+  // gameplay state
+  paused = false;
+  photoMode = false;
+  private frameInput: InputState | null = null;
+  private wheelSpin = [0, 0, 0, 0];
+  private minimapTimer = 0;
+  private brakeHold = 0;
+  private lastMarkPos: { x: number; y: number; z: number }[] = [null, null, null, null].map(() => ({ x: 0, y: 0, z: 0 }));
+  private lap = { active: false, current: 0, last: 0, best: 0, startX: 0, startZ: 0, dirX: 1, dirZ: 0, minTime: 12 };
+  private smokeAcc = 0;
+  private worldStreamAcc = 0;
+  private lastChunkKeys = '';
+  private govScale = 1;
+  private govTimer = 0;
+  private fpsAvg = 60;
+  private bench: { t: number; sum: number; n: number } | null = null;
+  private time = 0;
+  private dayTime: number;
+  private touchDevice = isTouchDevice();
+  private mapSegs: number[] | null = null;
+
+  constructor(canvas: HTMLCanvasElement, private onBoot: BootProgress, settings: SettingsStore) {
+    this.settings = settings;
+    this.dayTime = settings.data.dayTime;
+
+    // ---- renderer ----
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.camera = new THREE.PerspectiveCamera(settings.data.fov, orient.vw / orient.vh, 0.3, 3000);
+    this.fog = new THREE.Fog(0x9db8d0, 60, settings.data.fogDistance);
+    this.scene.fog = this.fog;
+
+    // ---- world (heavy) ----
+    onBoot(0.1, 'GENERATING ROAD NETWORK');
+    this.world = new World(77);
+    onBoot(0.25, 'BUILDING DRIFT ZONES');
+    generateZoneRoads(this.world.net, this.world.terrain, 55);
+    this.pack = this.world.pack();
+
+    onBoot(0.45, 'STREAMING TERRAIN');
+    this.chunks = new ChunkManager(this.world, this.pack);
+    this.scene.add(this.chunks.group);
+
+    this.props = new Props(this.world, settings.data.vegetation);
+    this.scene.add(this.props.group);
+
+    // effects (were built but never attached to the scene)
+    this.scene.add(this.skids.mesh);
+    this.scene.add(this.particles.points);
+
+    // ---- sky & lights ----
+    this.sky = new Sky();
+    this.scene.add(this.sky.mesh);
+    this.scene.add(this.sky.sun);
+    this.scene.add(this.sky.ambient);
+    this.sky.sun.castShadow = true;
+    this.sky.sun.shadow.bias = -0.0004;
+
+    // ---- car ----
+    this.car = makeCar();
+    const spawn = findSpawn(this.world.net);
+    this.car.x = spawn.x; this.car.z = spawn.z; this.car.yaw = spawn.heading;
+    this.car.y = spawn.y + 0.36;
+    this.carVisual = buildCar(parseInt(settings.data.paint.slice(1), 16));
+    this.scene.add(this.carVisual.group);
+
+    // ---- systems ----
+    this.postfx = new PostFX(this.scene, this.camera, this.renderer);
+    this.rig = new CameraRig(this.camera);
+    this.rig.setGroundFn((x, z) => { const o = { h: 0, surf: 0 }; this.world.ground(x, z, o); return o.h; });
+    this.input = new Input(settings.data);
+    this.hud = new Hud(settings.data.units);
+    this.telemetry = new Telemetry();
+    this.loop = new Loop(1 / 120);
+    this.loop.onStep = (dt) => this.step(dt);
+    this.loop.onRender = (dt) => this.render(dt);
+    this.loop.onFps = (fps) => { this.fpsAvg = fps; };
+
+    // ---- menus ----
+    const cb: MenuCallbacks = {
+      onResume: () => { this.menus.close(); this.paused = false; this.touch?.setVisible(true); },
+      onTeleport: (i) => this.teleport(i),
+      onPhoto: () => this.enterPhoto(),
+      onSettingsChanged: (key) => this.applySettings(key),
+      onRestart: () => this.restart(),
+      tuning: () => this.tuning as unknown as Record<string, number | boolean>,
+      setTuning: (k, v) => {
+        // garage keys -> persisted settings keys (store.set fires onChange so
+        // applySettings re-syncs this.tuning AND the value survives reloads)
+        const keyMap: Record<string, keyof Settings> = {
+          tireGrip: 'tuneTireGrip', springF: 'tuneSpringF', springR: 'tuneSpringR',
+          arb: 'tuneARB', diffLock: 'tuneDiffLock', brakeBias: 'tuneBrakeBias',
+          steerMaxDeg: 'tuneSteerMax', steerSpeedSens: 'tuneSteerSpeedSens',
+          power: 'tunePower', awd: 'tuneAWD',
+        };
+        const sk = keyMap[k];
+        if (sk) this.settings.set(sk, v as never);
+        (this.tuning as unknown as Record<string, number | boolean>)[k] = v;
+      },
+      lapInfo: () => ({ last: this.lap.last, best: this.lap.best }),
+    };
+    this.menus = new Menus(settings, cb);
+    this.menus.setProviders(
+      () => {
+        // the network is static — build the map polyline array once, reuse it
+        if (!this.mapSegs) {
+          this.mapSegs = [];
+          this.world.net.collectNear(0, 0, 7000, this.mapSegs);
+        }
+        return this.mapSegs;
+      },
+      () => ({ x: this.car.x, z: this.car.z, yaw: this.car.yaw }),
+    );
+
+    // ---- touch ----
+    if (this.touchDevice) {
+      this.touch = new TouchUI(this.input, settings.data);
+      this.touch.onMap = () => { if (!this.paused) { this.paused = true; this.touch?.setVisible(false); this.menus.showMap(); } };
+      this.touch.onPause = () => { this.paused = true; this.touch?.setVisible(false); this.menus.showPause(); };
+      this.touch.onPhotoExit = () => this.exitPhoto();
+      this.touch.setVisible(true);
+    }
+
+    // drift feedback
+    this.scoring.onBank = (amount) => {
+      this.hud.toast(`DRIFT BANKED +${amount}`);
+      this.audio.bankJingle();
+      try { navigator.vibrate?.([18, 40, 18]); } catch { /* unsupported */ }
+    };
+    this.scoring.onDrop = () => {
+      this.hud.toast('DRIFT LOST');
+    };
+
+    // ---- keys: ESC pause (C camera / P photo / R reset are input edges) ----
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        if (this.photoMode) this.exitPhoto();
+        else if (this.menus.open) { this.menus.close(); this.paused = false; this.touch?.setVisible(true); }
+        else { this.paused = true; this.touch?.setVisible(false); this.menus.showPause(); }
+      }
+    });
+
+    // ---- desktop mouse look + wheel zoom (orbit/photo/free/chase peek) ----
+    let dragging = false;
+    let lastMX = 0, lastMY = 0;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 0) { dragging = true; lastMX = e.clientX; lastMY = e.clientY; }
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      this.input.mouseLook((e.clientX - lastMX) * 0.0042, (e.clientY - lastMY) * 0.0038);
+      lastMX = e.clientX; lastMY = e.clientY;
+    });
+    window.addEventListener('pointerup', () => { dragging = false; });
+    window.addEventListener('wheel', (e) => {
+      this.input.wheelZoom(Math.exp(clamp(e.deltaY, -240, 240) * 0.0012));
+    }, { passive: true });
+
+    // resize (includes CSS-rotation changes on portrait devices)
+    const onResize = () => this.resize();
+    window.addEventListener('resize', onResize);
+    window.addEventListener('wd-orient', onResize);
+    this.resize();
+
+    this.applySettings(null);
+    this.updateCarVisual(true);
+    // any settings change (UI or programmatic) re-applies live
+    this.settings.onChange.push((_s, key) => this.applySettings(key as string));
+    onBoot(0.9, 'CALIBRATING');
+  }
+
+  // ================= settings =================
+  applySettings(key: string | null) {
+    const s = this.settings.data;
+    // HUD units (live)
+    this.hud.setUnits(s.units);
+    // render scale + governor
+    this.applyPixelRatio();
+    // shadows
+    if (s.shadows === 0) {
+      this.renderer.shadowMap.enabled = false;
+      this.sky.sun.castShadow = false;
+    } else {
+      this.renderer.shadowMap.enabled = true;
+      this.sky.sun.castShadow = true;
+      const size = [1024, 2048, 4096][s.shadows - 1];
+      if (this.sky.sun.shadow.mapSize.x !== size) {
+        this.sky.sun.shadow.mapSize.set(size, size);
+        this.sky.sun.shadow.map?.dispose();
+        this.sky.sun.shadow.map = null;
+      }
+    }
+    // fog
+    this.fog.far = s.fogDistance;
+    this.fog.near = Math.min(80, s.fogDistance * 0.1);
+    this.camera.far = s.fogDistance + 400;
+    this.camera.fov = s.fov;
+    this.camera.updateProjectionMatrix();
+    this.sky.setExtent(this.camera.far);
+    this.scene.background = this.fog.color;
+    // terrain material tier
+    const mat = s.materials === 0
+      ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+      : s.materials === 1
+        ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
+        : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0.02, side: THREE.DoubleSide });
+    this.chunks.setMaterial(mat);
+    // vegetation / particles / skids
+    if (this.props.vegetation !== s.vegetation) {
+      this.props.vegetation = s.vegetation;
+      // density is baked into instanced buffers — rebuild around the car now
+      // instead of waiting for the next chunk boundary
+      this.props.rebuildAround(this.car.x, this.car.z, this.chunks.keys());
+    }
+    this.particles.amount = s.particles;
+    this.skids.enabled = s.skidMarks !== 0;
+    this.skids.persistent = s.skidMarks === 2;
+    // camera
+    this.rig.fovBoost = s.fovBoost;
+    this.rig.shakeEnabled = s.camShake;
+    // tuning from settings
+    this.tuning.tireGrip = s.tuneTireGrip;
+    this.tuning.springF = s.tuneSpringF;
+    this.tuning.springR = s.tuneSpringR;
+    this.tuning.arb = s.tuneARB;
+    this.tuning.diffLock = s.tuneDiffLock;
+    this.tuning.brakeBias = s.tuneBrakeBias;
+    this.tuning.steerMaxDeg = s.tuneSteerMax;
+    this.tuning.steerSpeedSens = s.tuneSteerSpeedSens;
+    this.tuning.steerSens = s.steerSens;
+    this.tuning.power = s.tunePower;
+    this.tuning.awd = s.tuneAWD;
+    this.tuning.autoGear = s.autoGear;
+    this.tuning.assist = s.assist;
+    // car paint
+    this.carVisual.setPaint(parseInt(s.paint.slice(1), 16));
+    // audio
+    this.audio.setVolumes(s.volMaster, s.volEngine, s.volTires, s.volWind);
+    // touch scheme
+    if (this.touch) {
+      this.touch.applyScheme();
+      this.touch.setManualMode(!s.autoGear);
+      if (s.steerScheme === 'tilt') {
+        // iOS 13+ needs an explicit permission prompt from a user gesture
+        this.touch.requestTilt().then((ok) => {
+          if (!ok) this.hud.toast('TILT PERMISSION DENIED — USE BUTTONS', 3000);
+        });
+      }
+    }
+    this.dayTime = s.dayTime;
+    this.hud.setMinimapSegs(this.segsForMinimap());
+  }
+
+  private applyPixelRatio() {
+    const s = this.settings.data;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const scale = s.renderScale * this.govScale;
+    this.renderer.setPixelRatio(dpr * scale);
+    this.renderer.setSize(orient.vw, orient.vh);
+    this.camera.aspect = orient.vw / orient.vh;
+    this.camera.updateProjectionMatrix();
+    this.postfx.setSize(orient.vw, orient.vh, dpr * scale);
+  }
+
+  private resize() {
+    this.applyPixelRatio();
+  }
+
+  private segsForMinimap(): number[] {
+    const out: number[] = [];
+    this.world.net.collectNear(this.car.x, this.car.z, 430, out);
+    return out;
+  }
+
+  // ================= gameplay =================
+  teleport(zoneIdx: number) {
+    const z = ZONES[zoneIdx];
+    this.audio.thump(0.5);
+    if (z.kind === 'circuit') {
+      const q = this.world.net.query(z.x, z.z - z.r * 0.55);
+      let placed = false;
+      if (q[3] >= 0) {
+        const [, y, , i] = q;
+        const seg = this.world.net.segs[i];
+        let hx = seg.bx - seg.ax, hz = seg.bz - seg.az;
+        const l = Math.hypot(hx, hz) || 1; hx /= l; hz /= l;
+        this.placeCar(seg.ax, seg.az, y, Math.atan2(hz, hx));
+        this.lap.startX = seg.ax; this.lap.startZ = seg.az;
+        this.lap.dirX = hx; this.lap.dirZ = hz;
+        placed = true;
+      }
+      if (!placed) {
+        const o = { h: 0, surf: 0 };
+        this.world.ground(z.x, z.z - z.r * 0.6, o);
+        this.placeCar(z.x, z.z - z.r * 0.6, o.h, 0);
+        this.lap.startX = z.x; this.lap.startZ = z.z - z.r * 0.6;
+        this.lap.dirX = 1; this.lap.dirZ = 0;
+      }
+      this.lap.active = true;
+      this.lap.current = 0;
+      this.hud.toast('DRIFT CIRCUIT — LAP TIMER ON');
+    } else {
+      const o = { h: 0, surf: 0 };
+      this.world.ground(z.x, z.z, o);
+      this.placeCar(z.x, z.z, o.h, 0);
+      this.lap.active = false;
+      this.hud.toast(z.label);
+    }
+    this.menus.close();
+    this.paused = false;
+    this.touch?.setVisible(true);
+  }
+
+  private placeCar(x: number, z: number, gy: number, yaw: number) {
+    this.car.x = x; this.car.z = z; this.car.y = gy + 0.36;
+    this.car.yaw = yaw; this.car.vx = 0; this.car.vz = 0; this.car.vy = 0;
+    this.car.yawRate = 0; this.car.gear = 1; this.car.rpm = 900;
+    this.car.beta = 0; this.car.driftAngleDeg = 0; this.car.axB = 0; this.car.ayB = 0;
+    for (const w of this.car.wheels) { w.omega = 0; w.slipAngle = 0; w.slipRatio = 0; }
+    this.lastMarkPos.forEach((p) => { p.x = x; p.y = gy; p.z = z; });
+    this.scoring.reset();
+    this.skids.clear(); // stale marks from the other side of the map read as noise
+  }
+
+  respawn() {
+    const [, y, , i] = this.world.net.query(this.car.x, this.car.z);
+    if (i >= 0) {
+      // project onto the nearest segment so the car reappears where it left the road
+      const seg = this.world.net.segs[i];
+      const abx = seg.bx - seg.ax, abz = seg.bz - seg.az;
+      const len2 = abx * abx + abz * abz || 1;
+      const t = clamp(((this.car.x - seg.ax) * abx + (this.car.z - seg.az) * abz) / len2, 0, 1);
+      const l = Math.sqrt(len2);
+      this.placeCar(seg.ax + abx * t, seg.az + abz * t, y, Math.atan2(abz / l, abx / l));
+      this.hud.toast('BACK ON THE ROAD');
+    } else {
+      this.placeCar(this.car.x, this.car.z, this.car.y - 0.36, this.car.yaw);
+    }
+  }
+
+  restart() {
+    this.scoring.total = 0;
+    this.lap.active = false;
+    this.lap.last = 0;
+    this.respawn();
+    this.touch?.setVisible(true);
+  }
+
+  enterPhoto() {
+    this.photoMode = true;
+    this.paused = true;
+    this.rig.set('photo');
+    this.hud.setCamLabel('PHOTO');
+    this.hud.toast('PHOTO MODE — drag to orbit · wheel to zoom · SPACE/E saves · P/ESC exits', 4000);
+    if (this.touch) { this.touch.setVisible(true); this.touch.setPhotoMode(true); }
+  }
+
+  exitPhoto() {
+    this.photoMode = false;
+    this.paused = false;
+    this.rig.set('chase');
+    this.hud.setCamLabel('CHASE');
+    if (this.touch) this.touch.setPhotoMode(false);
+  }
+
+  private capture() {
+    this.render(0.016);
+    this.renderer.domElement.toBlob((blob) => {
+      if (!blob) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'webdrifter.png';
+      a.click();
+      this.hud.toast('PHOTO SAVED');
+    });
+  }
+
+  // ================= physics step (120 Hz) =================
+  private step(dt: number) {
+    this.time += dt;
+    if (this.touch) this.touch.update();
+    if (this.paused || this.photoMode) return;
+    const inp = this.frameInput ?? this.input.poll(dt, false);
+
+    // build car input (free cam owns WASD — mute the car while flying)
+    const fc = this.input.freeCamActive;
+    const ci = this.carInput;
+    ci.throttle = fc ? 0 : inp.throttle;
+    ci.brake = fc ? 0 : inp.brake;
+    ci.steer = fc ? 0 : inp.steer;
+    ci.handbrake = fc ? false : inp.handbrake;
+    ci.clutchKick = fc ? false : inp.clutchKick;
+    ci.shiftUp = inp.shiftUp;
+    ci.shiftDown = inp.shiftDown;
+    // shift edges must be consumed by exactly ONE physics substep per frame
+    inp.shiftUp = false;
+    inp.shiftDown = false;
+
+    // auto reverse (arcade UX)
+    if (this.car.gear >= 1 && this.car.speed < 0.6 && ci.brake > 0.5 && ci.throttle < 0.05) {
+      this.brakeHold += dt;
+      if (this.brakeHold > 0.55) { this.car.gear = -1; this.brakeHold = 0; }
+    } else if (this.car.gear === -1 && this.car.speed < 0.6 && ci.brake > 0.5 && ci.throttle < 0.05) {
+      this.brakeHold += dt;
+      if (this.brakeHold > 0.55) { this.car.gear = 1; this.brakeHold = 0; }
+    } else {
+      this.brakeHold = 0;
+    }
+
+    const prevGear = this.car.gear;
+    stepCar(this.car, ci, dt, (x, z, out) => this.world.ground(x, z, out), this.tuning);
+    if (prevGear !== this.car.gear) this.audio.shiftBlip();
+    for (let i = 0; i < 4; i++) this.wheelSpin[i] += this.car.wheels[i].omega * dt;
+
+    // skid marks + particles
+    const slipStrong = Math.max(
+      Math.abs(this.car.wheels[2].slipAngle), Math.abs(this.car.wheels[3].slipAngle),
+      Math.abs(this.car.wheels[2].slipRatio), Math.abs(this.car.wheels[3].slipRatio),
+      Math.abs(this.car.wheels[0].slipAngle) > 0.35 ? Math.abs(this.car.wheels[0].slipAngle) : 0,
+    );
+    for (let i = 0; i < 4; i++) {
+      const w = this.car.wheels[i];
+      const sliding = i >= 2
+        ? (Math.abs(w.slipAngle) > 0.14 || Math.abs(w.slipRatio) > 0.22 || (ci.handbrake && this.car.speed > 3))
+        : Math.abs(w.slipAngle) > 0.3;
+      const lp = this.lastMarkPos[i];
+      if (sliding && w.surf <= 1 && this.skids.enabled) {
+        const dist = Math.hypot(w.x - lp.x, w.z - lp.z);
+        if (dist > 0.35 && dist < 6) {
+          this.skids.add(lp.x, lp.y, lp.z, w.x, w.gh, w.z, 0.22, clamp(slipStrong * 2.2, 0.4, 2.4));
+          lp.x = w.x; lp.y = w.gh; lp.z = w.z;
+        } else if (dist >= 6) { lp.x = w.x; lp.y = w.gh; lp.z = w.z; }
+      } else if (!sliding || w.surf > 1) {
+        lp.x = w.x; lp.y = w.gh; lp.z = w.z;
+      }
+    }
+    // smoke/dust from rear wheels
+    this.smokeAcc += dt;
+    if (slipStrong > 0.25 && this.car.speed > 4 && this.smokeAcc > 0.016) {
+      this.smokeAcc = 0;
+      for (const wi of [2, 3]) {
+        const w = this.car.wheels[wi];
+        if (w.surf >= 2) {
+          if (this.car.speed > 6) this.particles.spawn(w.x, w.gh + 0.3, w.z, -this.car.vx, -this.car.vz, 2.4, 0.9, 4.5);
+        } else {
+          this.particles.spawn(w.x, w.gh + 0.25, w.z, this.car.vx * 0.1, this.car.vz * 0.1, 1.6, 0.75, 3.2);
+        }
+      }
+    }
+
+    // scoring
+    const offRoad = this.car.wheels[2].surf >= 2 && this.car.wheels[3].surf >= 2;
+    this.scoring.update(dt, this.car.drifting, this.car.speed, this.car.driftAngleDeg, offRoad);
+
+    // lap timer (circuit) — must cross the line in the recorded direction
+    if (this.lap.active) {
+      this.lap.current += dt;
+      const near = Math.hypot(this.car.x - this.lap.startX, this.car.z - this.lap.startZ);
+      const forward = (Math.cos(this.car.yaw) * this.lap.dirX + Math.sin(this.car.yaw) * this.lap.dirZ) > 0.15;
+      if (near < 10 && forward && this.lap.current > this.lap.minTime) {
+        this.lap.last = this.lap.current;
+        if (this.lap.best <= 0 || this.lap.current < this.lap.best) this.lap.best = this.lap.current;
+        this.lap.current = 0;
+        this.hud.toast(`LAP ${fmtTime(this.lap.last)}`);
+        this.audio.bankJingle();
+      }
+    }
+
+    // suspension thump on hard vertical hits
+    const impact = Math.max(0, -this.car.vy) * 0.4;
+    if (impact > 0.6) this.rig.kick(impact * 0.5);
+    if (this.car.airborne && impact > 0.5) this.audio.thump(Math.min(1, impact));
+  }
+
+  // ================= render =================
+  private render(dt: number) {
+    const s = this.settings.data;
+
+    // frame input (poll once per rendered frame; physics consumes the same state)
+    const inp = this.input.poll(dt, this.rig.mode === 'free');
+    this.frameInput = inp;
+
+    // discrete actions
+    if (inp.camNext) {
+      // photo mode is reached via P/menu only; C in photo exits cleanly
+      if (this.photoMode) this.exitPhoto();
+      else {
+        const m = this.rig.next();
+        this.hud.setCamLabel(CAM_LABEL[m]);
+      }
+    }
+    if (inp.photo) {
+      if (this.photoMode) this.exitPhoto();
+      else this.enterPhoto();
+    }
+    if (inp.reset) this.respawn();
+    if (this.photoMode && inp.shiftUp) this.capture();
+
+    // day cycle
+    if (s.dayCycle && !this.paused) {
+      this.dayTime = (this.dayTime + dt * 0.02) % 24;
+    }
+    this.sky.update(this.dayTime, this.fog, this.scene, [0, 90, 160, 260][s.shadows]);
+    this.sky.sun.position.add(_tmp.set(this.car.x, 0, this.car.z));
+    this.sky.sun.target.position.set(this.car.x, 0, this.car.z);
+    this.sky.sun.target.updateMatrixWorld();
+    this.sky.follow(this.car.x, this.car.z);
+
+    // car visuals
+    this.updateCarVisual(false);
+
+    // camera
+    this.input.freeCamActive = this.rig.mode === 'free';
+    this.rig.update(dt, this.car, inp, s.fov);
+    this.input.endFrame();
+
+    // world streaming (chunk manager self-throttles)
+    const viewDist = s.fogDistance + 120;
+    this.chunks.update(this.car.x, this.car.z, viewDist, s.terrainLod);
+    // props rebuild when the chunk set changed
+    const keyStr = `${Math.floor(this.car.x / 128)},${Math.floor(this.car.z / 128)}|${this.chunks.chunksLive}`;
+    if (keyStr !== this.lastChunkKeys) {
+      this.lastChunkKeys = keyStr;
+      this.props.rebuildAround(this.car.x, this.car.z, this.chunks.keys());
+    }
+
+    // systems
+    this.skids.update(dt);
+    this.particles.update(dt);
+
+    // audio (frame-rate based params)
+    const rpmNorm = clamp((this.car.rpm - 900) / (7600 - 900), 0, 1);
+    const rearSlip = Math.max(
+      Math.abs(this.car.wheels[2].slipAngle) + Math.abs(this.car.wheels[2].slipRatio) * 0.6,
+      Math.abs(this.car.wheels[3].slipAngle) + Math.abs(this.car.wheels[3].slipRatio) * 0.6,
+    );
+    const suspImpact = Math.max(0, -this.car.vy);
+    this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact);
+    this.audio.setHorn(inp.horn && !this.paused);
+
+    // render
+    if (!this.paused || this.photoMode) {
+      this.postfx.configure(s.bloom && s.materials > 0, s.vignette, s.grain, s.fxaa, this.time);
+    }
+    this.postfx.render(dt);
+
+    // HUD
+    this.hud.update(dt, this.car, this.loop.stats, this.scoring, this.lap, s.showFps);
+    this.telemetry.setVisible(s.showTelemetry);
+    this.telemetry.update(this.car);
+    this.menus.updateMapLive();
+    // minimap roads refresh (car-relative window)
+    this.minimapTimer -= dt;
+    if (this.minimapTimer <= 0) {
+      this.minimapTimer = 2;
+      this.hud.setMinimapSegs(this.segsForMinimap());
+    }
+
+    // benchmark
+    if (this.bench) {
+      this.bench.t += dt;
+      this.bench.sum += this.fpsAvg;
+      this.bench.n++;
+      if (this.bench.t > 5) this.finishBenchmark();
+    } else {
+      // thermal governor
+      this.govTimer += dt;
+      if (this.govTimer > 2.5) {
+        this.govTimer = 0;
+        if (s.dynamicRes && !this.photoMode) {
+          const target = this.touchDevice ? 46 : 56;
+          if (this.fpsAvg < target - 5 && this.govScale > 0.55) {
+            this.govScale = Math.max(0.55, this.govScale * 0.96);
+            this.applyPixelRatio();
+          } else if (this.fpsAvg > target + 6 && this.govScale < 1) {
+            this.govScale = Math.min(1, this.govScale * 1.02);
+            this.applyPixelRatio();
+          }
+        }
+      }
+    }
+  }
+
+  private finishBenchmark() {
+    const avg = this.bench!.sum / Math.max(1, this.bench!.n);
+    this.bench = null;
+    let preset: 'off' | 'low' | 'medium' | 'high' = 'off';
+    if (this.touchDevice) {
+      if (avg > 50) preset = 'medium';
+      else if (avg > 38) preset = 'low';
+    } else {
+      if (avg > 55) preset = 'high';
+      else if (avg > 40) preset = 'medium';
+      else if (avg > 26) preset = 'low';
+    }
+    this.settings.applyPreset(preset);
+    this.applySettings('preset');
+    try { localStorage.setItem(BENCH_KEY, '1'); } catch { /* ignore */ }
+    this.hud.toast(`AUTO-TUNED: ${preset.toUpperCase()} (${avg.toFixed(0)} FPS)`, 3000);
+  }
+
+  startBenchmarkIfNeeded() {
+    let benched = false;
+    try { benched = localStorage.getItem(BENCH_KEY) === '1'; } catch { /* ignore */ }
+    if (!benched) {
+      this.settings.applyPreset(this.touchDevice ? 'off' : 'medium');
+      this.applySettings('preset');
+      this.bench = { t: 0, sum: 0, n: 0 };
+      this.hud.toast('CALIBRATING GRAPHICS FOR YOUR DEVICE…', 4000);
+    }
+  }
+
+  private updateCarVisual(_force: boolean) {
+    const car = this.car;
+    const g = this.carVisual.group;
+    g.position.set(car.x, car.y, car.z);
+    // physics yaw (forward = +X rotated by yaw in XZ) -> three.js rotation.y = -yaw
+    g.rotation.y = -car.yaw;
+    // pitch/roll: physics pitch = nose-up positive (slopePitch = atan2(ghR - ghF)) with forward +X;
+    // in car local space (forward +X), nose-up = rotation about local -Z ... use local axes:
+    // rotation.z = pitch (around left axis Z? local left is +Z) — pitch nose-up rotates around local left axis (Z) negatively.
+    this.carVisual.bodyGroup.rotation.z = car.pitch;
+    this.carVisual.bodyGroup.rotation.x = car.roll;
+    // wheels: steer + spin + suspension travel
+    for (let i = 0; i < 4; i++) {
+      const w = car.wheels[i];
+      const vis = this.carVisual.wheels[i];
+      vis.rotation.y = -w.steerAngle;
+      vis.position.y = 0.335 - w.compression;
+    }
+    this.updateWheelSpin();
+    // brake lights
+    const braking = this.carInput.brake > 0.15 || this.carInput.handbrake;
+    (this.carVisual.brakeLights.material as THREE.MeshBasicMaterial).color.setHex(braking ? 0xff2a1a : 0x330505);
+  }
+
+  private updateWheelSpin() {
+    for (let i = 0; i < 4; i++) {
+      const vis = this.carVisual.wheels[i];
+      const spin = (vis as unknown as { spin: THREE.Group }).spin;
+      spin.rotation.x = this.wheelSpin[i];
+    }
+  }
+
+  start() {
+    this.loop.start();
+  }
+
+  stop() {
+    this.loop.stop();
+  }
+
+  // boot async init is folded into constructor; expose world gen stats
+  stats() {
+    return {
+      roadSegs: this.world.net.segs.length,
+      chunks: this.chunks.chunksLive,
+      queue: this.chunks.queueLen,
+      trees: this.props.activeTreeCount,
+      fps: this.fpsAvg,
+      govScale: this.govScale,
+    };
+  }
+}
+
+const _tmp = new THREE.Vector3();

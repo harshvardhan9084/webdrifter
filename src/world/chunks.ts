@@ -1,0 +1,186 @@
+// Chunk streaming manager: decides which chunks exist, at which LOD, feeds
+// worker mesh jobs, installs finished geometry into the scene, recycles.
+// Falls back to time-sliced main-thread meshing if workers are unavailable.
+
+import * as THREE from 'three';
+import { World, WorldPack, PackedGround, makeTerrain, colorFor, GroundSample } from './world';
+import { buildChunk, CHUNK_SIZE } from './mesher';
+import { TERRAIN_SEG } from '../core/settings';
+import { hash2 } from '../core/mathx';
+
+interface ChunkEntry {
+  mesh: THREE.Mesh;
+  segs: number;
+}
+
+export class ChunkManager {
+  group = new THREE.Group();
+  material: THREE.Material;
+  private chunks = new Map<string, ChunkEntry>();
+  private pending = new Map<string, number>(); // key -> request id
+  private queue: { key: string; cx: number; cz: number; segs: number; dist: number }[] = [];
+  private worker: Worker | null = null;
+  private workerReady = false;
+  private fallbackSampler: PackedGround | null = null;
+  private gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0 };
+  private col = { r: 0, g: 0, b: 0 };
+  private lastCarKey = '';
+  private requestId = 0;
+  private workerFailed = false;
+
+  // stats
+  chunksLive = 0;
+  queueLen = 0;
+
+  constructor(private world: World, private pack: WorldPack) {
+    this.material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    this.initWorker(pack);
+  }
+
+  private initWorker(pack: WorldPack) {
+    try {
+      const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === 'ready') { this.workerReady = true; return; }
+        if (m.type === 'geo') this.onGeo(m.cx, m.cz, m.segs, m.rid, m.geo);
+      };
+      w.onerror = () => { this.workerFailed = true; };
+      w.postMessage({ type: 'init', pack });
+      this.worker = w;
+    } catch {
+      this.workerFailed = true;
+    }
+    // fallback sampler for main-thread meshing (also used until worker ready)
+    this.fallbackSampler = new PackedGround(pack, makeTerrain(77));
+  }
+
+  private key(cx: number, cz: number) { return cx + ',' + cz; }
+
+  /** Choose segments-per-chunk for a distance ring. */
+  private segsFor(dist: number, lod: 0 | 1 | 2): number {
+    if (dist > 620) return 16;
+    return TERRAIN_SEG[lod];
+  }
+
+  update(carX: number, carZ: number, viewDist: number, lod: 0 | 1 | 2) {
+    const ccx = Math.floor(carX / CHUNK_SIZE);
+    const ccz = Math.floor(carZ / CHUNK_SIZE);
+    const ccxPrev = this.lastCarKey ? parseInt(this.lastCarKey.split(',')[0]) : NaN;
+    const cczPrev = this.lastCarKey ? parseInt(this.lastCarKey.split(',')[1]) : NaN;
+    const moved = ccx !== ccxPrev || ccz !== cczPrev;
+    this.lastCarKey = this.key(ccx, ccz);
+
+    const reach = Math.ceil((viewDist + 120) / CHUNK_SIZE);
+    const want = new Map<string, number>(); // key -> segs desired
+    if (moved || this.queue.length === 0) {
+      for (let ox = -reach; ox <= reach; ox++) {
+        for (let oz = -reach; oz <= reach; oz++) {
+          const cx = ccx + ox, cz = ccz + oz;
+          const dist = Math.hypot(ox, oz) * CHUNK_SIZE;
+          if (dist > viewDist + 140) continue;
+          want.set(this.key(cx, cz), this.segsFor(dist, lod));
+        }
+      }
+      // dispose out-of-range
+      for (const [k, entry] of this.chunks) {
+        if (!want.has(k)) {
+          this.disposeEntry(k, entry);
+        }
+      }
+      // enqueue missing / LOD-changed
+      this.queue.length = 0;
+      for (const [k, segs] of want) {
+        const cur = this.chunks.get(k);
+        const pend = this.pending.get(k);
+        if (cur && cur.segs === segs) continue;
+        if (pend !== undefined) continue;
+        const [cx, cz] = k.split(',').map(Number);
+        const dist = Math.hypot(cx - ccx, cz - ccz) * CHUNK_SIZE;
+        this.queue.push({ key: k, cx, cz, segs, dist });
+      }
+      this.queue.sort((a, b) => a.dist - b.dist);
+    }
+    this.queueLen = this.queue.length;
+
+    // fallback meshing: time-sliced on main thread (also runs while worker warms up)
+    if (!this.workerReady || this.workerFailed) {
+      const t0 = performance.now();
+      while (this.queue.length > 0 && performance.now() - t0 < 4) {
+        const job = this.queue.shift()!;
+        this.meshMainThread(job.key, job.cx, job.cz, job.segs);
+      }
+    } else if (this.queue.length > 0) {
+      // feed worker: up to 2 in flight
+      let inflight = this.pending.size;
+      while (this.queue.length > 0 && inflight < 3) {
+        const job = this.queue.shift()!;
+        const rid = ++this.requestId;
+        this.pending.set(job.key, rid);
+        this.worker!.postMessage({ type: 'chunk', cx: job.cx, cz: job.cz, segs: job.segs, rid });
+        inflight++;
+      }
+    }
+  }
+
+  private onGeo(cx: number, cz: number, segs: number, rid: number, geo: { positions: Float32Array; colors: Float32Array; indices: Uint32Array }) {
+    const key = this.key(cx, cz);
+    const pend = this.pending.get(key);
+    if (pend !== rid) { this.pending.delete(key); return; } // stale
+    this.pending.delete(key);
+    this.install(key, cx, cz, segs, geo.positions, geo.colors, geo.indices);
+  }
+
+  private meshMainThread(key: string, cx: number, cz: number, segs: number) {
+    if (!this.fallbackSampler) return;
+    const geo = buildChunk(
+      {
+        ground: (x, z, out) => this.fallbackSampler!.ground(x, z, out),
+        colorAt: (x, z, h, slope, surf, out) => colorFor(x, z, h, slope, surf, out),
+      },
+      cx, cz, segs,
+    );
+    this.install(key, cx, cz, segs, geo.positions, geo.colors, geo.indices);
+  }
+
+  private install(key: string, cx: number, cz: number, segs: number, positions: Float32Array, colors: Float32Array, indices: Uint32Array) {
+    // dispose previous if LOD changed
+    const cur = this.chunks.get(key);
+    if (cur) this.disposeEntry(key, cur);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.setIndex(new THREE.BufferAttribute(indices, 1));
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    const mesh = new THREE.Mesh(g, this.material);
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    mesh.frustumCulled = true;
+    this.group.add(mesh);
+    this.chunks.set(key, { mesh, segs });
+    this.chunksLive = this.chunks.size;
+  }
+
+  private disposeEntry(key: string, entry: ChunkEntry) {
+    this.group.remove(entry.mesh);
+    entry.mesh.geometry.dispose();
+    this.chunks.delete(key);
+    this.chunksLive = this.chunks.size;
+  }
+
+  /** Ground height/surf at a point (uses live world object — fast path). */
+  sampleGround(x: number, z: number, out: GroundSample) {
+    this.world.ground(x, z, out);
+  }
+
+  setMaterial(m: THREE.Material) {
+    this.material = m;
+    for (const [, e] of this.chunks) e.mesh.material = m;
+  }
+
+  /** live chunk keys (for vegetation rebuilds) */
+  keys(): string[] {
+    return [...this.chunks.keys()];
+  }
+}
