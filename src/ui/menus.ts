@@ -197,7 +197,13 @@ export class Menus {
     };
     const mkTab = (label: string, key: typeof tab) => {
       const b = el('button', 'wd-tabbtn' + (tab === key ? ' wd-on' : ''), label);
-      b.addEventListener('click', () => { this.settingsTab = key; tab = key; renderTab(); });
+      b.addEventListener('click', () => {
+        this.settingsTab = key; tab = key;
+        // keep the highlight in sync (buttons are built once per panel render)
+        tabs.querySelectorAll('.wd-tabbtn').forEach((x) => x.classList.remove('wd-on'));
+        b.classList.add('wd-on');
+        renderTab();
+      });
       tabs.appendChild(b);
     };
     mkTab('GRAPHICS', 'gfx'); mkTab('CAMERA', 'cam'); mkTab('INPUT', 'input'); mkTab('HUD', 'hud'); mkTab('AUDIO', 'audio');
