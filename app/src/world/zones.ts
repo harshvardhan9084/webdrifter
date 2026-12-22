@@ -2,7 +2,6 @@
 // Pure TS. Zones flatten terrain + add their own road segments + cone layouts.
 
 import { RoadNetwork, Polyline } from './roads';
-import { Noise2D } from '../core/noise';
 import { hash2, mulberry32, smoothstep, clamp, TAU } from '../core/mathx';
 
 export type ZoneKind = 'skidpad' | 'gymkhana' | 'airport' | 'circuit' | 'figure8';
@@ -54,7 +53,6 @@ function loopPolyline(cx: number, cz: number, points: [number, number][], terrai
   // Closed Catmull-Rom through control points, subdivided
   const n = points.length;
   const pts: number[] = [];
-  const noise = new Noise2D(seed);
   for (let i = 0; i < n; i++) {
     const p0 = points[(i - 1 + n) % n];
     const p1 = points[i];
@@ -81,7 +79,6 @@ function loopPolyline(cx: number, cz: number, points: [number, number][], terrai
     }
     for (let i = 0; i < m; i++) pl.pts[i * 3 + 1] = tmp[i];
   }
-  void noise;
   return pl;
 }
 

@@ -18,7 +18,6 @@ function treeGeometry(): THREE.BufferGeometry {
   // vertex colors: brown trunk, two greens
   const count = g.attributes.position.count;
   const colors = new Float32Array(count * 3);
-  const trunkStart = 0;
   const trunkCount = trunk.attributes.position.count;
   for (let i = 0; i < count; i++) {
     let r = 0.24, gg = 0.42, b = 0.16;
@@ -26,7 +25,6 @@ function treeGeometry(): THREE.BufferGeometry {
       const dark = i >= trunkCount + c1.attributes.position.count ? 0.75 : 1;
       r = 0.13 * dark; gg = 0.34 * dark; b = 0.14 * dark;
     }
-    void trunkStart;
     colors[i * 3] = r; colors[i * 3 + 1] = gg; colors[i * 3 + 2] = b;
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));

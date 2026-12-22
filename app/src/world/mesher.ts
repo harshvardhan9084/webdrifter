@@ -86,7 +86,7 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
   const skirtBase = n * n;
   const sk = 6;
   let sv = skirtBase;
-  const edge = (i: number, j: number, gi: number) => {
+  const edge = (i: number, j: number): number => {
     const src = (j * n + i) * 3;
     positions[sv * 3] = positions[src];
     positions[sv * 3 + 1] = positions[src + 1] - sk;
@@ -94,7 +94,7 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
     colors[sv * 3] = colors[src] * 0.5;
     colors[sv * 3 + 1] = colors[src + 1] * 0.5;
     colors[sv * 3 + 2] = colors[src + 2] * 0.5;
-    return [gi, sv++];
+    return sv++;
   };
   // map perimeter grid index -> skirt vertex, in perimeter order
   const perim: [number, number][] = [];
@@ -104,10 +104,7 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
   for (let j = n - 2; j >= 1; j--) perim.push([0, j]);     // west
   const skirtIdx: number[] = new Array(perim.length);
   for (let p = 0; p < perim.length; p++) {
-    const [i, j] = perim[p];
-    const [gi, si] = edge(i, j, j * n + i);
-    skirtIdx[p] = si;
-    void gi;
+    skirtIdx[p] = edge(perim[p][0], perim[p][1]);
   }
   for (let p = 0; p < perim.length; p++) {
     const q = (p + 1) % perim.length;

@@ -2,7 +2,7 @@
 // Falls back gracefully: if workers fail, chunks.ts meshes on the main thread.
 
 import { PackedGround, makeTerrain, WorldPack, GroundSample, colorFor } from './world';
-import { buildChunk, CHUNK_SIZE } from './mesher';
+import { buildChunk } from './mesher';
 
 let sampler: PackedGround | null = null;
 
@@ -30,5 +30,3 @@ const inMsg = (e: MessageEvent) => {
   }
 };
 self.onmessage = inMsg;
-void CHUNK_SIZE;
-void ({} as GroundSample);

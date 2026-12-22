@@ -212,7 +212,6 @@ export class RoadNetwork {
           const i = pack.cellIdx[ii] * 7;
           const ax = segs[i], ay = segs[i + 1], az = segs[i + 2];
           const bx = segs[i + 3], by = segs[i + 4], bz = segs[i + 5];
-          const w = segs[i + 6]; void w;
           const dx = bx - ax, dz = bz - az;
           const len2 = dx * dx + dz * dz;
           let t = len2 > 0 ? ((x - ax) * dx + (z - az) * dz) / len2 : 0;
