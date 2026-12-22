@@ -68,7 +68,7 @@ export class Menus {
     btn('MAP & TELEPORT', () => this.showMap());
     btn('PHOTO MODE', () => { this.close(); this.cb.onPhoto(); });
     btn('RESTART SESSION', () => { this.close(); this.cb.onRestart(); });
-    const info = el('div', 'wd-note', `BEST LAP ${fmtTime(lap.best)} · LAST ${fmtTime(lap.last)}<br>W/S or GAS/BRAKE to drive · SPACE handbrake · C camera · R reset`);
+    const info = el('div', 'wd-note', `BEST LAP ${fmtTime(lap.best)} · LAST ${fmtTime(lap.last)}<br>W/S or GAS/BRAKE to drive · SPACE handbrake · C camera · R reset · H horn`);
     this.panel.appendChild(info);
   }
 

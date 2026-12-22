@@ -119,7 +119,7 @@ export class TouchUI {
 
     this.tiltHint = this.btn('wd-tilthint', 'TILT TO STEER', steerZone);
 
-    // ---- pedals (bottom-right): BRAKE left of GAS, DRIFT stacked above GAS ----
+    // ---- pedals (bottom-right): HORN over BRAKE, DRIFT stacked above GAS ----
     const pedalZone = document.createElement('div');
     pedalZone.className = 'wd-pedalzone';
     this.root.appendChild(pedalZone);
@@ -127,14 +127,6 @@ export class TouchUI {
 
     const gasCol = document.createElement('div');
     gasCol.className = 'wd-gascol';
-
-    const brk = this.btn('wd-pedal wd-brake', 'BRAKE', pedalZone); // left
-    pedalZone.appendChild(gasCol);                                 // right column
-    const hand = this.btn('wd-handbrake', 'DRIFT', gasCol);
-    const gas = this.btn('wd-pedal wd-gas', 'GAS', gasCol);        // rightmost = throttle, like a real car
-    this.bindHold(brk, () => { t.brake = 1; }, () => { t.brake = 0; });
-    this.bindHold(gas, () => { t.throttle = 1; }, () => { t.throttle = 0; });
-    this.bindHold(hand, () => { t.handbrake = true; TouchUI.buzz(14); }, () => { t.handbrake = false; });
 
     // ---- manual gearbox paddles (left of brake; hidden while autoGear on) ----
     const shiftCol = document.createElement('div');
@@ -146,6 +138,21 @@ export class TouchUI {
     pedalZone.appendChild(shiftCol);
     this.shiftCol = shiftCol;
     shiftCol.style.display = 'none';
+
+    // HORN sits above BRAKE in its own column (fits inside the gas column's
+    // height envelope: 44+96+10 < 60+96+10 — no layout shift, no new overlaps)
+    const brakeCol = document.createElement('div');
+    brakeCol.className = 'wd-gascol';
+    const horn = this.btn('wd-horn', 'HORN', brakeCol);
+    const brk = this.btn('wd-pedal wd-brake', 'BRAKE', brakeCol);
+    pedalZone.appendChild(brakeCol);
+    pedalZone.appendChild(gasCol);
+    const hand = this.btn('wd-handbrake', 'DRIFT', gasCol);
+    const gas = this.btn('wd-pedal wd-gas', 'GAS', gasCol);        // rightmost = throttle, like a real car
+    this.bindHold(brk, () => { t.brake = 1; }, () => { t.brake = 0; });
+    this.bindHold(gas, () => { t.throttle = 1; }, () => { t.throttle = 0; });
+    this.bindHold(hand, () => { t.handbrake = true; TouchUI.buzz(14); }, () => { t.handbrake = false; });
+    this.bindHold(horn, () => { t.horn = true; TouchUI.buzz(10); }, () => { t.horn = false; });
 
     // ---- action column (right edge) ----
     const top = document.createElement('div');
@@ -417,6 +424,21 @@ const TOUCH_CSS = `
   box-shadow: 0 0 26px rgba(255,179,64,0.45);
 }
 
+.wd-horn {
+  height: 44px; border-radius: 14px;
+  background: rgba(16,22,34,0.42); border: 1.5px solid rgba(255,255,255,0.22);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  color: rgba(255,255,255,0.8); font-size: 11.5px; font-weight: 800; letter-spacing: .14em;
+  display: flex; align-items: center; justify-content: center;
+  touch-action: none; user-select: none;
+  transition: transform 60ms, background 80ms;
+}
+.wd-horn.wd-active {
+  background: rgba(255,210,120,0.5); color: #fff;
+  transform: scale(0.94);
+  box-shadow: 0 0 20px rgba(255,179,64,0.4);
+}
+
 .wd-topbtns {
   position: absolute; right: calc(10px + var(--safe-r)); top: calc(10px + var(--safe-t));
   display: flex; flex-direction: column; gap: 8px; z-index: 2;
@@ -447,6 +469,7 @@ body.wd-small .wd-steerbtn { width: 72px; height: 72px; font-size: 28px; }
 body.wd-small .wd-pedal { width: 84px; height: 84px; }
 body.wd-small .wd-handbrake { width: 84px; height: 52px; }
 body.wd-small .wd-shiftpaddle { width: 54px; height: 38px; font-size: 14px; }
+body.wd-small .wd-horn { height: 38px; font-size: 10.5px; }
 body.wd-small .wd-slider { height: 54px; }
 body.wd-small .wd-topbtn { height: 38px; min-width: 46px; font-size: 10.5px; }
 `;

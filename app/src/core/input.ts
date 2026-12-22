@@ -35,7 +35,7 @@ export class Input {
   private prevPhoto = false;
   private gamepadIndex = -1;
   private touch = {
-    throttle: 0, brake: 0, steer: 0, handbrake: false,
+    throttle: 0, brake: 0, steer: 0, handbrake: false, horn: false,
     lookX: 0, lookY: 0, zoom: 1, shiftUp: false, shiftDown: false,
     camNext: false, reset: false, photo: false,
   };
@@ -163,7 +163,7 @@ export class Input {
     s.camNext = cam && !this.prevCam;
     s.reset = reset && !this.prevReset;
     s.photo = photo && !this.prevPhoto;
-    s.horn = this.keys.has(B.horn) || gHorn;
+    s.horn = this.keys.has(B.horn) || gHorn || t.horn;
     s.lookX += this.mLookX + t.lookX;
     s.lookY += (this.mLookY + t.lookY) * (this.settings.invertLookY ? -1 : 1);
     s.zoom = t.zoom * this.mZoom;
