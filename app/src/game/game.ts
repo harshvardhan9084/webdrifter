@@ -221,6 +221,7 @@ export class Game {
       this.touch.onMap = () => this.toggleMap();
       this.touch.onPause = () => this.togglePause();
       this.touch.onPhotoExit = () => this.exitPhoto();
+      this.touch.onPhotoSave = () => this.savePhoto();
       this.touch.setVisible(true);
     }
 
@@ -637,7 +638,9 @@ export class Game {
     this.paused = true;
     this.rig.set('photo');
     this.hud.setCamLabel('PHOTO');
-    this.hud.toast('PHOTO MODE — drag to orbit · wheel to zoom · SPACE/E saves · P/ESC exits', 4000);
+    this.hud.toast(this.touchDevice
+      ? 'PHOTO MODE — drag to orbit · pinch to zoom · SAVE snaps'
+      : 'PHOTO MODE — drag to orbit · wheel to zoom · SPACE/E saves · P/ESC exits', 4000);
     if (this.touch) { this.touch.setVisible(true); this.touch.setPhotoMode(true); }
     this.topbar.setPhotoMode(true);
   }
@@ -649,6 +652,11 @@ export class Game {
     this.hud.setCamLabel('CHASE');
     if (this.touch) this.touch.setPhotoMode(false);
     this.topbar.setPhotoMode(false);
+  }
+
+  /** saves a PNG of the current frame (top-bar photo shutter / SPACE / E) */
+  savePhoto() {
+    this.capture();
   }
 
   private capture() {

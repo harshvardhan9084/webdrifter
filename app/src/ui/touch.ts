@@ -19,6 +19,7 @@ export class TouchUI {
   private pedalZone: HTMLDivElement | null = null;
   private shiftCol: HTMLDivElement | null = null;
   private photoExit: HTMLDivElement | null = null;
+  private photoShot: HTMLDivElement | null = null;
   private sliderPointer = -1;
   private tiltRaw = 0;
   private lookPointer = -1;
@@ -204,7 +205,7 @@ export class TouchUI {
     look.addEventListener('pointerup', pinchEnd);
     look.addEventListener('pointercancel', pinchEnd);
 
-    // ---- photo mode exit ----
+    // ---- photo mode exit + touch shutter (keyboard has SPACE/E; touch had nothing) ----
     const px = document.createElement('div');
     px.className = 'wd-photoexit';
     px.textContent = '✕ EXIT';
@@ -214,6 +215,17 @@ export class TouchUI {
     });
     this.root.appendChild(px);
     this.photoExit = px;
+
+    const shot = document.createElement('div');
+    shot.className = 'wd-photoshot';
+    shot.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="13" r="4.4"/><path d="M4 8h3l1.6-2h6.8L17 8h3v10H4V8z"/></svg>SAVE';
+    shot.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      TouchUI.buzz(10);
+      this.onPhotoSave?.();
+    });
+    this.root.appendChild(shot);
+    this.photoShot = shot;
 
     this.applyScheme();
   }
@@ -236,10 +248,7 @@ export class TouchUI {
   onMap: (() => void) | null = null;
   onPause: (() => void) | null = null;
   onPhotoExit: (() => void) | null = null;
-  // kept for API compat — top-bar buttons now feed the same touch state
-  onCam: (() => void) | null = null;
-  onReset: (() => void) | null = null;
-  onPhoto: (() => void) | null = null;
+  onPhotoSave: (() => void) | null = null;
 
   private sliderMove(e: PointerEvent) {
     const sl = this.slider;
@@ -292,12 +301,13 @@ export class TouchUI {
     document.body.classList.toggle('wd-touch-mode', v);
   }
 
-  /** photo mode: hide driving controls, show only exit + look drag */
+  /** photo mode: hide driving controls, show only exit + shutter + look drag */
   setPhotoMode(on: boolean) {
     if (!this.visible) return;
     if (this.steerZone) this.steerZone.style.display = on ? 'none' : '';
     if (this.pedalZone) this.pedalZone.style.display = on ? 'none' : '';
     if (this.photoExit) this.photoExit.style.display = on ? 'flex' : 'none';
+    if (this.photoShot) this.photoShot.style.display = on ? 'flex' : 'none';
   }
 
   update() {
@@ -430,6 +440,16 @@ const TOUCH_CSS = `
   background: rgba(16,22,34,0.55); border: 1px solid rgba(255,255,255,0.25);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   color: #fff; font-size: 13px; font-weight: 700; letter-spacing: .08em;
+  display: none; align-items: center; justify-content: center; touch-action: none;
+  z-index: 2;
+}
+.wd-photoshot {
+  position: absolute; right: calc(116px + var(--safe-r)); top: calc(12px + var(--safe-t));
+  min-width: 88px; height: 44px; padding: 0 14px; border-radius: 13px;
+  background: rgba(255,179,64,0.22); border: 1px solid rgba(255,179,64,0.6);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  color: #ffcf8a; font-size: 13px; font-weight: 700; letter-spacing: .08em;
+  gap: 6px;
   display: none; align-items: center; justify-content: center; touch-action: none;
   z-index: 2;
 }
