@@ -2,6 +2,7 @@
 // map + teleport, photo bar. All DOM, mobile-sized.
 
 import type { SettingsStore, Preset } from '../core/settings';
+import { DEFAULTS, deviceDefaults } from '../core/settings';
 import { ZONES } from '../world/zones';
 import { fmtTime } from '../core/mathx';
 
@@ -155,6 +156,20 @@ export class Menus {
     };
     mkTab('GRAPHICS', 'gfx'); mkTab('CAMERA', 'cam'); mkTab('INPUT', 'input'); mkTab('HUD', 'hud'); mkTab('AUDIO', 'audio');
     renderTab();
+    // factory reset (two-tap confirm)
+    const reset = el('button', 'wd-btn wd-danger', 'RESET ALL DEFAULTS');
+    let armed = false;
+    reset.addEventListener('click', () => {
+      if (!armed) {
+        armed = true;
+        reset.textContent = 'TAP AGAIN TO CONFIRM RESET';
+        setTimeout(() => { armed = false; reset.textContent = 'RESET ALL DEFAULTS'; }, 2500);
+        return;
+      }
+      this.store.replace(deviceDefaults());
+      this.showSettings();
+    });
+    this.panel.appendChild(reset);
     this.panel.appendChild(backBtn(() => this.showPause()));
   }
 
@@ -180,6 +195,13 @@ export class Menus {
     const pr = el('div', 'wd-row');
     pr.appendChild(el('span', 'wd-label', 'SETUPS'));
     const seg = el('div', 'wd-seg');
+    // every setup sets ALL tune keys so nothing stale survives a switch
+    const stock = {
+      tireGrip: DEFAULTS.tuneTireGrip, springF: DEFAULTS.tuneSpringF, springR: DEFAULTS.tuneSpringR,
+      arb: DEFAULTS.tuneARB, diffLock: DEFAULTS.tuneDiffLock, brakeBias: DEFAULTS.tuneBrakeBias,
+      steerMaxDeg: DEFAULTS.tuneSteerMax, steerSpeedSens: DEFAULTS.tuneSteerSpeedSens,
+      power: DEFAULTS.tunePower, awd: DEFAULTS.tuneAWD,
+    };
     const setup = (label: string, vals: Record<string, number | boolean>) => {
       const b = el('button', 'wd-segbtn', label);
       b.addEventListener('click', () => {
@@ -188,9 +210,10 @@ export class Menus {
       });
       seg.appendChild(b);
     };
-    setup('GRIP', { tireGrip: 1.2, springF: 1.2, springR: 1.15, arb: 0.8, diffLock: 0.3, steerMaxDeg: 32, power: 1 });
-    setup('DRIFT', { tireGrip: 0.94, springF: 0.9, springR: 0.75, arb: 1.35, diffLock: 0.75, steerMaxDeg: 42, steerSpeedSens: 0.3, power: 1.15 });
-    setup('RALLY', { tireGrip: 1.05, springF: 0.8, springR: 0.9, arb: 1.1, diffLock: 0.6, steerMaxDeg: 40, steerSpeedSens: 0.4 });
+    setup('STOCK', { ...stock });
+    setup('GRIP', { ...stock, tireGrip: 1.2, springF: 1.2, springR: 1.15, arb: 0.8, diffLock: 0.3, steerMaxDeg: 32 });
+    setup('DRIFT', { ...stock, tireGrip: 0.94, springF: 0.9, springR: 0.75, arb: 1.35, diffLock: 0.75, steerMaxDeg: 42, steerSpeedSens: 0.3, power: 1.15 });
+    setup('RALLY', { ...stock, tireGrip: 1.05, springF: 0.8, springR: 0.9, arb: 1.1, diffLock: 0.6, steerMaxDeg: 40, steerSpeedSens: 0.4, brakeBias: 0.6, power: 1.05, awd: true });
     pr.appendChild(seg);
     body.appendChild(pr);
 
@@ -375,6 +398,7 @@ const MENU_CSS = `
   border-radius: 12px; cursor: pointer; text-align: left;
 }
 .wd-accent { background: rgba(255,179,64,0.18); border-color: rgba(255,179,64,0.5); color: #ffb340; }
+.wd-danger { background: rgba(255,59,60,0.14); border-color: rgba(255,59,60,0.45); color: #ff6b6b; text-align: center; }
 .wd-back { text-align: center; margin-top: 14px; }
 .wd-note { font-size: 11px; color: rgba(255,255,255,0.5); margin-top: 12px; line-height: 1.6; }
 .wd-tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }

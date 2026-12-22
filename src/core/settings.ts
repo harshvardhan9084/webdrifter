@@ -33,7 +33,7 @@ export interface Settings {
   // input
   steerScheme: SteerScheme;
   tiltSens: number;      // 0.5 .. 3
-  steerSens: number;     // keyboard return speed
+  steerSens: number;     // steering responsiveness multiplier (all input schemes)
   assist: AssistLvl;
   invertLookY: boolean;
   // audio
@@ -47,15 +47,15 @@ export interface Settings {
   showTelemetry: boolean;
   autoGear: boolean;
   // car tuning (garage)
-  tuneTireGrip: number;    // 0.8 .. 1.25 multiplier
+  tuneTireGrip: number;    // 0.8 .. 1.3 multiplier
   tuneSpringF: number;     // 0.6 .. 1.8
   tuneSpringR: number;
   tuneARB: number;         // 0.4 .. 1.6
   tuneDiffLock: number;    // 0 .. 1
   tuneBrakeBias: number;   // 0.5 .. 0.8 (front fraction)
-  tuneSteerMax: number;    // 20 .. 40 deg
+  tuneSteerMax: number;    // 20 .. 42 deg
   tuneSteerSpeedSens: number; // 0 .. 1
-  tunePower: number;       // 0.7 .. 1.4
+  tunePower: number;       // 0.7 .. 1.5
   tuneAWD: boolean;
   paint: string;
 }
@@ -137,6 +137,12 @@ export const PRESETS: Record<Exclude<Preset, 'custom'>, Partial<Settings>> = {
 
 export const TERRAIN_SEG = [24, 34, 48]; // per terrainLod
 
+/** keys a quality preset owns — only these flag the preset as 'custom' when changed */
+const PRESET_KEYS: (keyof Settings)[] = [
+  'renderScale', 'materials', 'shadows', 'fogDistance', 'terrainLod', 'vegetation',
+  'particles', 'skidMarks', 'bloom', 'vignette', 'grain', 'fxaa', 'dynamicRes',
+];
+
 export function isTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
@@ -167,7 +173,8 @@ export class SettingsStore {
   set<K extends keyof Settings>(key: K, value: Settings[K]) {
     if (this.data[key] === value) return;
     this.data[key] = value;
-    this.data.preset = 'custom';
+    // tuning/paint/audio changes must not silently clear the graphics preset label
+    if (PRESET_KEYS.includes(key)) this.data.preset = 'custom';
     this.persist();
     this.onChange.forEach((f) => f(this.data, key));
   }
