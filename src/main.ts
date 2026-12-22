@@ -72,5 +72,9 @@ window.addEventListener('keydown', (e) => {
 
 // debug handle
 (window as unknown as { __wd: unknown }).__wd = game;
+// PWA offline shell — production builds only (dev has no stable asset hashes)
+if (import.meta.env.PROD) {
+  navigator.serviceWorker?.register('./sw.js').catch(() => { /* unsupported */ });
+}
 // NOTE: no visibilitychange auto-stop — browsers throttle rAF when hidden anyway,
 // and headless/embedded webviews can report "hidden" permanently.
