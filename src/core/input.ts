@@ -51,11 +51,13 @@ export class Input {
   private keySteer = 0;
 
   constructor(private settings: Settings) {
+    const prevent = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       this.keys.add(e.code);
       this.syncKeyAxes();
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+      // live lookup: rebinds take effect immediately
+      if (prevent.has(e.code) || Object.values(this.settings.binds).includes(e.code)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
@@ -70,10 +72,11 @@ export class Input {
 
   private syncKeyAxes() {
     const k = this.keys;
-    const up = k.has('KeyW') || k.has('ArrowUp');
-    const dn = k.has('KeyS') || k.has('ArrowDown');
-    const lf = k.has('KeyA') || k.has('ArrowLeft');
-    const rt = k.has('KeyD') || k.has('ArrowRight');
+    const B = this.settings.binds;
+    const up = k.has(B.throttle) || k.has('ArrowUp');
+    const dn = k.has(B.brake) || k.has('ArrowDown');
+    const lf = k.has(B.left) || k.has('ArrowLeft');
+    const rt = k.has(B.right) || k.has('ArrowRight');
     this.keyThrottle = up ? 1 : 0;
     this.keyBrake = dn ? 1 : 0;
     // physics: steer > 0 rotates wheels toward screen-right. A/Left => -1.
@@ -93,17 +96,18 @@ export class Input {
     const s = this.state;
 
     // --- keyboard ---
+    const B = this.settings.binds;
     let thr = this.keyThrottle;
     let brk = this.keyBrake;
     let steer = this.keySteer;
-    const hand = this.keys.has('Space');
+    const hand = this.keys.has(B.handbrake);
     freeCam = freeCam || this.freeCamActive;
-    const flyF = freeCam && (this.keys.has('KeyW') || this.keys.has('ArrowUp'));
-    const flyB = freeCam && (this.keys.has('KeyS') || this.keys.has('ArrowDown'));
-    const flyL = freeCam && this.keys.has('KeyA');
-    const flyR = freeCam && this.keys.has('KeyD');
-    const flyUp = freeCam && (this.keys.has('KeyE') || this.keys.has('ShiftLeft'));
-    const flyDn = freeCam && (this.keys.has('KeyQ') || this.keys.has('ControlLeft'));
+    const flyF = freeCam && (this.keys.has(B.throttle) || this.keys.has('ArrowUp'));
+    const flyB = freeCam && (this.keys.has(B.brake) || this.keys.has('ArrowDown'));
+    const flyL = freeCam && this.keys.has(B.left);
+    const flyR = freeCam && this.keys.has(B.right);
+    const flyUp = freeCam && (this.keys.has(B.shiftUp) || this.keys.has('ShiftLeft'));
+    const flyDn = freeCam && (this.keys.has(B.shiftDown) || this.keys.has('ControlLeft'));
 
     // --- gamepad (standard mapping) ---
     let gShiftUp = false, gShiftDn = false, gCam = false, gReset = false, gPhoto = false, gHand = false, gHorn = false;
@@ -143,23 +147,23 @@ export class Input {
     }
 
     // handbrake / edges
-    const shiftUp = this.keys.has('KeyE') || t.shiftUp || gShiftUp;
-    const shiftDn = this.keys.has('KeyQ') || t.shiftDown || gShiftDn;
-    const cam = this.keys.has('KeyC') || t.camNext || gCam;
-    const reset = this.keys.has('KeyR') || t.reset || gReset;
-    const photo = this.keys.has('KeyP') || t.photo || gPhoto;
+    const shiftUp = this.keys.has(B.shiftUp) || t.shiftUp || gShiftUp;
+    const shiftDn = this.keys.has(B.shiftDown) || t.shiftDown || gShiftDn;
+    const cam = this.keys.has(B.camera) || t.camNext || gCam;
+    const reset = this.keys.has(B.reset) || t.reset || gReset;
+    const photo = this.keys.has(B.photo) || t.photo || gPhoto;
 
     s.throttle = thr;
     s.brake = brk;
     s.steer = steer;
     s.handbrake = hand || t.handbrake || gHand;
-    s.clutchKick = this.keys.has('ShiftLeft') && thr > 0.5;
+    s.clutchKick = this.keys.has(B.clutch) && thr > 0.5;
     s.shiftUp = shiftUp && !this.prevShiftUp;
     s.shiftDown = shiftDn && !this.prevShiftDown;
     s.camNext = cam && !this.prevCam;
     s.reset = reset && !this.prevReset;
     s.photo = photo && !this.prevPhoto;
-    s.horn = this.keys.has('KeyH') || gHorn;
+    s.horn = this.keys.has(B.horn) || gHorn;
     s.lookX += this.mLookX + t.lookX;
     s.lookY += (this.mLookY + t.lookY) * (this.settings.invertLookY ? -1 : 1);
     s.zoom = t.zoom * this.mZoom;

@@ -7,6 +7,15 @@ export type SkidMode = 0 | 1 | 2; // off / fading / persistent
 export type SteerScheme = 'buttons' | 'tilt' | 'slider';
 export type AssistLvl = 0 | 1 | 2; // off / countersteer / stability
 export type Preset = 'off' | 'low' | 'medium' | 'high' | 'ultra' | 'custom';
+export type BindAction =
+  | 'throttle' | 'brake' | 'left' | 'right' | 'handbrake' | 'clutch'
+  | 'shiftUp' | 'shiftDown' | 'camera' | 'reset' | 'photo' | 'horn';
+
+export const BIND_LABELS: Record<BindAction, string> = {
+  throttle: 'THROTTLE', brake: 'BRAKE', left: 'STEER LEFT', right: 'STEER RIGHT',
+  handbrake: 'HANDBRAKE', clutch: 'CLUTCH KICK', shiftUp: 'GEAR UP', shiftDown: 'GEAR DOWN',
+  camera: 'CAMERA', reset: 'RESET CAR', photo: 'PHOTO MODE', horn: 'HORN',
+};
 
 export interface Settings {
   // graphics
@@ -58,6 +67,8 @@ export interface Settings {
   tunePower: number;       // 0.7 .. 1.5
   tuneAWD: boolean;
   paint: string;
+  // keyboard bindings (e.code)
+  binds: Record<BindAction, string>;
 }
 
 export const DEFAULTS: Settings = {
@@ -104,6 +115,11 @@ export const DEFAULTS: Settings = {
   tunePower: 1,
   tuneAWD: false,
   paint: '#e8542f',
+  binds: {
+    throttle: 'KeyW', brake: 'KeyS', left: 'KeyA', right: 'KeyD',
+    handbrake: 'Space', clutch: 'ShiftLeft', shiftUp: 'KeyE', shiftDown: 'KeyQ',
+    camera: 'KeyC', reset: 'KeyR', photo: 'KeyP', horn: 'KeyH',
+  },
 };
 
 /** Quality presets. "off" = potato/integrated/phone. "ultra" = realistic showcase. */
@@ -206,6 +222,8 @@ export function loadSettings(): Settings {
     for (const k of Object.keys(base) as (keyof Settings)[]) {
       if (saved[k] !== undefined) (merged as Record<string, unknown>)[k] = saved[k];
     }
+    // deep-merge binds so older saves missing newer actions keep defaults
+    merged.binds = { ...DEFAULTS.binds, ...(saved.binds ?? {}) };
     return merged;
   } catch {
     return base;

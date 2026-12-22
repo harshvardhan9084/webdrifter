@@ -1,8 +1,8 @@
 // Menus: pause, settings (Graphics/Camera/Input/HUD/Audio tabs), garage tuning,
 // map + teleport, photo bar. All DOM, mobile-sized.
 
-import type { SettingsStore, Preset } from '../core/settings';
-import { DEFAULTS, deviceDefaults } from '../core/settings';
+import type { SettingsStore, Preset, BindAction } from '../core/settings';
+import { DEFAULTS, deviceDefaults, BIND_LABELS } from '../core/settings';
 import { ZONES } from '../world/zones';
 import { fmtTime } from '../core/mathx';
 
@@ -24,6 +24,8 @@ export class Menus {
   private segProvider: (() => number[]) | null = null;
   private playerPos: (() => { x: number; z: number; yaw: number }) | null = null;
   open = false;
+  private listenBind: BindAction | null = null;
+  private bindHandler: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(private store: SettingsStore, private cb: MenuCallbacks) {
     this.root = document.createElement('div');
@@ -73,6 +75,33 @@ export class Menus {
     this.open = false;
     this.root.style.display = 'none';
     this.panel.style.display = 'none';
+    this.cancelBind();
+  }
+
+  /** capture the next keydown as the new binding for `action` */
+  private startBind(action: BindAction) {
+    this.cancelBind();
+    this.listenBind = action;
+    this.showSettings();
+    this.bindHandler = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.cancelBind();
+      if (e.code !== 'Escape') {
+        this.store.set('binds', { ...this.store.data.binds, [action]: e.code });
+      }
+      this.showSettings();
+    };
+    // capture phase: wins over the game's window keydown handlers
+    window.addEventListener('keydown', this.bindHandler, true);
+  }
+
+  private cancelBind() {
+    if (this.bindHandler) {
+      window.removeEventListener('keydown', this.bindHandler, true);
+      this.bindHandler = null;
+    }
+    this.listenBind = null;
   }
 
   // ---------- settings ----------
@@ -136,6 +165,22 @@ export class Menus {
         body.appendChild(range('STEER SENSITIVITY', 0.5, 2, 0.05, () => s.steerSens, (v) => this.store.set('steerSens', v)));
         body.appendChild(selectRow('DRIFT ASSISTS', ['OFF', 'COUNTERSTEER', 'STABILITY'], () => s.assist, (v) => this.store.set('assist', v as 0 | 1 | 2)));
         body.appendChild(toggleRow('AUTO GEARBOX', () => s.autoGear, (v) => this.store.set('autoGear', v)));
+        // key bindings: tap a row, press a key (ESC cancels)
+        const note = el('div', 'wd-note', this.listenBind
+          ? 'PRESS A KEY NOW · ESC CANCELS'
+          : 'TAP AN ACTION TO REBIND ITS KEY');
+        body.appendChild(note);
+        for (const action of Object.keys(BIND_LABELS) as BindAction[]) {
+          const row = el('button', 'wd-btn wd-bindrow' + (this.listenBind === action ? ' wd-accent' : ''));
+          row.innerHTML = `<span>${BIND_LABELS[action]}</span><b>${this.listenBind === action ? 'PRESS KEY…' : keyLabel(s.binds[action])}</b>`;
+          if (this.listenBind === action) row.classList.add('wd-listening');
+          row.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (this.listenBind === action) { this.listenBind = null; this.showSettings(); return; }
+            this.startBind(action);
+          });
+          body.appendChild(row);
+        }
       }
       if (tab === 'hud') {
         body.appendChild(selectRow('SPEED UNITS', ['KMH', 'MPH'], () => s.units === 'kmh' ? 0 : 1, (v) => this.store.set('units', v === 0 ? 'kmh' : 'mph')));
@@ -318,6 +363,22 @@ function el(tag: string, cls: string, html?: string): HTMLElement {
   return d;
 }
 
+/** 'KeyW' -> 'W', 'ShiftLeft' -> 'L-SHIFT', 'ArrowUp' -> 'UP' */
+function keyLabel(code: string): string {
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Arrow')) return code.slice(5);
+  if (code.startsWith('Numpad')) return 'NUM ' + code.slice(6);
+  const map: Record<string, string> = {
+    Space: 'SPACE', ShiftLeft: 'L-SHIFT', ShiftRight: 'R-SHIFT', ControlLeft: 'L-CTRL',
+    ControlRight: 'R-CTRL', AltLeft: 'L-ALT', AltRight: 'R-ALT', Enter: 'ENTER',
+    Escape: 'ESC', Tab: 'TAB', Backquote: '`', Minus: '-', Equal: '=',
+    BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
+    Backslash: '\\', CapsLock: 'CAPS',
+  };
+  return map[code] ?? code.toUpperCase();
+}
+
 function backBtn(fn: () => void): HTMLElement {
   const b = el('button', 'wd-btn wd-back', 'BACK');
   b.addEventListener('click', fn);
@@ -433,6 +494,10 @@ const MENU_CSS = `
 .wd-map { width: 100%; height: auto; display: block; }
 .wd-zones { margin-top: 10px; }
 .wd-zonebtn { text-align: center; width: auto; flex: 1; min-width: 100px; font-size: 11px; }
+.wd-bindrow { display: flex; justify-content: space-between; align-items: center; padding: 9px 14px; margin: 4px 0; }
+.wd-bindrow span { font-size: 11px; letter-spacing: .1em; color: rgba(255,255,255,0.75); }
+.wd-bindrow b { font-size: 12px; color: #ffb340; letter-spacing: .08em; }
+.wd-bindrow.wd-listening { border-color: rgba(255,179,64,0.6); }
 
 /* compact rotated/landscape phones: denser menus */
 body.wd-small .wd-panel { padding: 12px; border-radius: 13px; }
