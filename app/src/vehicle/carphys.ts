@@ -10,7 +10,7 @@
 //   Rendering maps this 1:1 (three.js mesh rotation.y = -yaw, car +X forward).
 
 import { SPORT_TIRE, tireForces, SURF_MU } from './tires';
-import { clamp, lerp, damp } from '../core/mathx';
+import { clamp, lerp, damp, hash2 } from '../core/mathx';
 
 export type GroundFn = (x: number, z: number, out: { h: number; surf: number }) => void;
 
@@ -126,9 +126,15 @@ function engineTorque(rpm: number, throttle: number, power: number): number {
 }
 // (no idle creep: the car stays put without throttle — better for a drift game)
 
-// speed guards (km/h) stop the auto box from hunting & shifting mid-burnout
-const UPSHIFT_KMH = [74, 114, 160, 209, 257];   // leaving gear 1..5
-const DOWNSHIFT_KMH = [56, 92, 132, 177, 222];  // leaving gear 2..6
+// speed guards (km/h) stop the auto box from hunting & shifting mid-burnout.
+// Derived from the actual ratios (speed at 7050 rpm per gear ≈ [72,112,157,203,
+// 249]) — the old table [74,114,160,209,257] sat ABOVE the limiter speed, so
+// the car bounced off the 7600 limiter in gear 3 at ~180 km/h while the box
+// refused to upshift, and cruising held gear 1 all the way to 74 km/h (the
+// 'stuck in first at 58' complaint).
+const UPSHIFT_WOT = [64, 104, 148, 194, 240];     // leaving gear 1..5 at full throttle
+const UPSHIFT_CRUISE = [26, 52, 80, 112, 148];    // part-throttle: shift early, quiet
+const DOWNSHIFT_KMH = [30, 48, 74, 102, 134];     // leaving gear 2..6 (hysteresis)
 
 export function makeCar(): CarState {
   const mk = (): WheelState => ({
@@ -200,12 +206,17 @@ export function stepCar(
   car.rpm = car.gear !== 0
     ? clamp(rpmFromWheels, IDLE_RPM, REDLINE + 250)
     : damp(car.rpm, IDLE_RPM + input.throttle * 4600, 3.5, dt);
-  // auto gearbox with speed guards + hysteresis (no hunting, no mid-burnout upshift)
+  // auto gearbox: throttle-aware rpm thresholds + speed hysteresis (no
+  // hunting, no mid-burnout upshift). Cruise shifts ~4900 rpm (50/77/110/145
+  // km/h …), full throttle shifts near 7060 — like a real dual-clutch box.
   const kmh = car.speed * 3.6;
   if (tuning.autoGear && car.gear >= 1 && car.shiftTimer <= 0) {
-    if (car.rpm > 7000 && input.throttle > 0.3 && car.gear < GEARS.length && kmh > UPSHIFT_KMH[car.gear - 1]) {
+    const wot = input.throttle > 0.42;
+    const upRpm = wot ? 7060 : 4900;
+    const upGuard = (wot ? UPSHIFT_WOT : UPSHIFT_CRUISE)[car.gear - 1];
+    if (car.rpm > upRpm && input.throttle > 0.14 && car.gear < GEARS.length && kmh > upGuard) {
       car.gear++; car.shiftTimer = SHIFT_TIME;
-    } else if (car.rpm < 2000 && car.gear > 1 && kmh < DOWNSHIFT_KMH[car.gear - 2]) {
+    } else if (car.rpm < 2150 && car.gear > 1 && kmh < DOWNSHIFT_KMH[car.gear - 2]) {
       car.gear--; car.shiftTimer = SHIFT_TIME;
     }
   }
@@ -252,7 +263,14 @@ export function stepCar(
     w.x = px; w.z = pz;
     ground(px, pz, _g);
     w.gh = _g.h; w.surf = _g.surf; w.contact = true;
-    ghHeights[i] = _g.h;
+    // off-road micro-relief: deterministic bumps the suspension, camera and
+    // audio all react to — grass/dirt should RUMBLE, not read as smooth silk.
+    // Parked cars don't shake: amplitude scales with speed. 1.8 m wavelength.
+    if (_g.surf >= 2) {
+      const amp = 0.06 * clamp(car.speed * 0.09, 0, 1);
+      w.gh += (hash2(Math.floor(px * 0.55), Math.floor(pz * 0.55), 97) - 0.5) * 2 * amp;
+    }
+    ghHeights[i] = w.gh;
 
     const fz = Fzs[i];
     w.Fz = inAir ? 0 : fz;
@@ -355,6 +373,17 @@ export function stepCar(
   if (car.speed > 0.25) {
     fWX -= (car.vx / car.speed) * drag;
     fWZ -= (car.vz / car.speed) * drag;
+  }
+
+  // ---------------- off-road rolling resistance ----------------
+  // grass/dirt drag the body down hard — crossing a field must feel SLOW
+  // (the recording had the car touring fields at highway speed with zero
+  // penalty). ~0.2 m/s^2 at walking pace → ~1.2 m/s^2 at 110 km/h, on top
+  // of the grass grip drop (SURF_MU 0.5).
+  if (!inAir && car.wheels[2].surf >= 2 && car.wheels[3].surf >= 2 && car.speed > 0.5) {
+    const rr = 240 + 44 * car.speed;
+    fWX -= (car.vx / car.speed) * rr;
+    fWZ -= (car.vz / car.speed) * rr;
   }
 
   // ---------------- assists (level 2 stability) ----------------

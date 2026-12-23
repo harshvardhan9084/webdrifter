@@ -187,6 +187,76 @@ import { computeAuto, makeAutoState } from '../vehicle/autopilot';
   check('autopilot: no persistent recapture', recaptures < 10, `recaptures=${recaptures}`);
 }
 
+// 15b. HIGH cruise: the shipped recording showed PILOT wandering the fields
+//      at 180 km/h — lock in that full-throttle cruise stays on the tarmac.
+{
+  const car = makeCar();
+  const sp = world.spawnPoint();
+  car.x = sp.x; car.z = sp.z; car.y = sp.y + 0.36; car.yaw = sp.heading;
+  const st = makeAutoState();
+  const ci: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false };
+  const DT = 1 / 120;
+  let maxLat = 0, latSum = 0, latN = 0, nan = false, dist = 0, recaptures = 0;
+  for (let step = 0; step < 120 * 60; step++) {
+    if (step % 2 === 0) {
+      const out = computeAuto(path, car, DT * 2, 180, true, true, st);
+      ci.throttle = out.throttle; ci.brake = out.brake; ci.steer = out.steer;
+      if (out.recapture) recaptures++;
+    }
+    stepCar(car, ci, DT, (x, z, o) => world.ground(x, z, o), DEFAULT_TUNING);
+    dist += Math.hypot(car.vx, car.vz) * DT;
+    if (step % 30 === 0) {
+      const near = path.nearest(car.x, car.z, st.hint);
+      if (near.s + 3200 > path.length) path.ensure(near.s + 3200);
+    }
+    if (step % 4 === 0 && step > 120 * 8) {
+      const n2 = path.nearest(car.x, car.z, st.hint);
+      maxLat = Math.max(maxLat, n2.dist);
+      latSum += n2.dist; latN++;
+    }
+    if (!isFinite(car.x) || !isFinite(car.speed)) { nan = true; break; }
+  }
+  const meanLat = latSum / Math.max(1, latN);
+  check('autopilot 180 cruise: no NaN over 60s', !nan);
+  check('autopilot 180 cruise: covers 1400m', dist > 1400, `dist=${dist.toFixed(0)}m`);
+  check('autopilot 180 cruise: mean lat < 5m', meanLat < 5, `mean=${meanLat.toFixed(2)}m`);
+  check('autopilot 180 cruise: max lat < 22m', maxLat < 22, `max=${maxLat.toFixed(2)}m`);
+  check('autopilot 180 cruise: rare recapture', recaptures <= 4, `recaptures=${recaptures}`);
+}
+
+// 15c. RECAPTURE: parked 45 m off-road, nose parallel to the road (the exact
+//      failure from the recording — old controller drove alongside forever).
+{
+  const car = makeCar();
+  // offset 45 m to the left of the spawn point, heading along the road
+  const p0 = path.pointAt(60);
+  const nx = -Math.sin(p0.heading), nz = Math.cos(p0.heading);
+  car.x = p0.x + nx * 45; car.z = p0.z + nz * 45;
+  car.y = 3; car.yaw = p0.heading;
+  const st = makeAutoState();
+  const ci: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false };
+  const DT = 1 / 120;
+  let rejoined = false, nan = false;
+  for (let step = 0; step < 120 * 30; step++) {
+    if (step % 2 === 0) {
+      const out = computeAuto(path, car, DT * 2, 60, true, true, st);
+      ci.throttle = out.throttle; ci.brake = out.brake; ci.steer = out.steer;
+    }
+    stepCar(car, ci, DT, (x, z, o) => world.ground(x, z, o), DEFAULT_TUNING);
+    if (step % 30 === 0) {
+      const near = path.nearest(car.x, car.z, st.hint);
+      if (near.s + 3200 > path.length) path.ensure(near.s + 3200);
+    }
+    if (step % 6 === 0) {
+      const n2 = path.nearest(car.x, car.z, st.hint);
+      if (n2.dist < 6) { rejoined = true; break; }
+    }
+    if (!isFinite(car.x) || !isFinite(car.speed)) { nan = true; break; }
+  }
+  check('recapture: no NaN', !nan);
+  check('recapture: rejoins road < 30s from 45m parallel', rejoined, 'dist<6m');
+}
+
 // 16. anti-self-loop: far-apart stretches of road must stay well clear of
 //     each other (no full circles — the anti-loop governor's promise)
 {

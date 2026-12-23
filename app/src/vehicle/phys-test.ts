@@ -152,21 +152,31 @@ console.log('--------------------------------');
   check('reverse accelerates backward', car.vx < -2, `vx=${car.vx.toFixed(1)}m/s`);
 }
 
-// 10. Grip surface difference
+// 10. Grip surface difference — COAST through the corner (no throttle): a
+//     part-throttle measurement is confounded by drive torque saturating the
+//     rears (power oversteer on grass is real, but it's not what this checks)
 {
   const setSpeed = (car: CarState, v: number) => {
     car.vx = v; car.vz = 0;
     for (const w of car.wheels) w.omega = v / 0.335;
   };
+  // peak |yawRate| over the window: endpoints are polluted by off-road
+  // bump ripple crossing the decay curves transiently
+  const peakYaw = (car: CarState, surf: number, seconds: number) => {
+    const fn = (x: number, z: number, out: { h: number; surf: number }) => { void x; void z; out.h = 0; out.surf = surf; };
+    let peak = 0;
+    for (let i = 0; i < 120 * seconds; i++) {
+      stepCar(car, { throttle: 0, brake: 0, steer: 0.6, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false }, DT, fn, DEFAULT_TUNING);
+      peak = Math.max(peak, Math.abs(car.yawRate));
+    }
+    return peak;
+  };
   const carA = makeCar();
   setSpeed(carA, 80 / 3.6);
-  drive(carA, { throttle: 0.2, brake: 0, steer: 0.6, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false }, DT, 1.5);
-  const yawAsphalt = Math.abs(carA.yawRate);
+  const yawAsphalt = peakYaw(carA, 0, 1.2);
   const carB = makeCar();
   setSpeed(carB, 80 / 3.6);
-  const grass = (x: number, z: number, out: { h: number; surf: number }) => { void x; void z; out.h = 0; out.surf = 3; };
-  for (let i = 0; i < 120 * 1.5; i++) stepCar(carB, { throttle: 0.2, brake: 0, steer: 0.6, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false }, DT, grass, DEFAULT_TUNING);
-  const yawGrass = Math.abs(carB.yawRate);
+  const yawGrass = peakYaw(carB, 3, 1.2);
   check('grass grips less than asphalt (more understeer)', yawGrass < yawAsphalt * 0.85, `asphalt=${yawAsphalt.toFixed(2)} grass=${yawGrass.toFixed(2)}`);
 }
 

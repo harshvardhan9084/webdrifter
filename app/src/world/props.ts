@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { World, GroundSample, SURF_GRASS } from './world';
+import { World, GroundSample, SURF_GRASS, srgbToLinear } from './world';
 import { generateCones } from './zones';
 import { mulberry32, hash2 } from '../core/mathx';
 
@@ -15,17 +15,19 @@ function treeGeometry(): THREE.BufferGeometry {
   const c2 = new THREE.ConeGeometry(1.9, 3.4, 6);
   c2.translate(0, 5.6, 0);
   const g = mergeGeometries([trunk, c1, c2])!;
-  // vertex colors: brown trunk, two greens
+  // vertex colors: brown trunk, two greens (sRGB authored -> linear)
   const count = g.attributes.position.count;
   const colors = new Float32Array(count * 3);
   const trunkCount = trunk.attributes.position.count;
   for (let i = 0; i < count; i++) {
-    let r = 0.24, gg = 0.42, b = 0.16;
+    let r = 0.26, gg = 0.36, b = 0.17;
     if (i >= trunkCount) {
-      const dark = i >= trunkCount + c1.attributes.position.count ? 0.75 : 1;
-      r = 0.13 * dark; gg = 0.34 * dark; b = 0.14 * dark;
+      const dark = i >= trunkCount + c1.attributes.position.count ? 0.78 : 1;
+      r = 0.115 * dark; gg = 0.30 * dark; b = 0.125 * dark;
     }
-    colors[i * 3] = r; colors[i * 3 + 1] = gg; colors[i * 3 + 2] = b;
+    colors[i * 3] = srgbToLinear(r);
+    colors[i * 3 + 1] = srgbToLinear(gg);
+    colors[i * 3 + 2] = srgbToLinear(b);
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return g;
@@ -37,7 +39,7 @@ export class Props {
   private rocks: THREE.InstancedMesh;
   private cones: THREE.InstancedMesh;
   private barriers: THREE.InstancedMesh;
-  private gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0 };
+  private gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0, roadDist: 99 };
   private m4 = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
@@ -126,8 +128,13 @@ export class Props {
         const z = cz * 128 + rnd() * 128;
         this.world.ground(x, z, this.gs);
         if (this.gs.surf !== SURF_GRASS) continue;
+        // keep trunks off the roadside sight-line: nothing solid within 9 m of
+        // the center line (the shoulder is dirt anyway, this catches the fringe)
+        if ((this.gs.roadDist ?? 99) < 9) continue;
         if (ti < this.trees.instanceMatrix.count) {
-          const s = 0.8 + rnd() * 1.3;
+          // scale cap 0.7..1.55: the old 2.1x ceiling grew 15 m cone giants
+          // that dwarfed the car next to the road
+          const s = 0.7 + rnd() * 0.85;
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - 0.15, z), this.q, this.sc.set(s, s * (0.85 + rnd() * 0.5), s));
           this.trees.setMatrixAt(ti++, this.m4);

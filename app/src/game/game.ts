@@ -471,11 +471,12 @@ export class Game {
       this.auto.throttle = out.throttle;
       this.auto.brake = out.brake;
     }
-    // self-heal: recapture that isn't moving (beached on an embankment, in a
-    // ditch) resets the car onto the road instead of grinding forever
+    // self-heal: recapture that isn't converging (beached on an embankment,
+    // in a ditch, or cruising a field parallel to the road) resets the car
+    // onto the road instead of grinding forever
     if (out.recapture) {
       this.stuckTimer += dt;
-      if (this.stuckTimer > 5 || (Math.abs(this.car.speed) < 1.2 && this.stuckTimer > 1.6)) {
+      if (this.stuckTimer > 4.2 || (Math.abs(this.car.speed) < 1.2 && this.stuckTimer > 1.4)) {
         this.stuckTimer = 0;
         this.respawn();
       }
@@ -778,13 +779,13 @@ export class Game {
     for (let i = 0; i < 4; i++) {
       const w = this.car.wheels[i];
       const sliding = i >= 2
-        ? (Math.abs(w.slipAngle) > 0.14 || Math.abs(w.slipRatio) > 0.22 || (ci.handbrake && this.car.speed > 3))
-        : Math.abs(w.slipAngle) > 0.3;
+        ? (Math.abs(w.slipAngle) > 0.17 || Math.abs(w.slipRatio) > 0.24 || (ci.handbrake && this.car.speed > 3))
+        : Math.abs(w.slipAngle) > 0.32;
       const lp = this.lastMarkPos[i];
       if (sliding && w.surf <= 1 && this.skids.enabled) {
         const dist = Math.hypot(w.x - lp.x, w.z - lp.z);
         if (dist > 0.35 && dist < 6) {
-          this.skids.add(lp.x, lp.y, lp.z, w.x, w.gh, w.z, 0.22, clamp(slipStrong * 2.2, 0.4, 2.4));
+          this.skids.add(lp.x, lp.y, lp.z, w.x, w.gh, w.z, 0.22, clamp(slipStrong * 1.7, 0.4, 1.8));
           lp.x = w.x; lp.y = w.gh; lp.z = w.z;
         } else if (dist >= 6) { lp.x = w.x; lp.y = w.gh; lp.z = w.z; }
       } else if (!sliding || w.surf > 1) {

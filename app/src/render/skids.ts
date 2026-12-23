@@ -2,8 +2,13 @@
 // Modes: fading (color lerps back to asphalt over time) or persistent.
 
 import * as THREE from 'three';
+import { srgbToLinear } from '../world/world';
 
 const MAX = 900;
+// linear-space asphalt match (authored ~0.16 charcoal, converted) so marks
+// fade back INTO the road instead of into a bright grey ghost
+const FADE_TARGET = { r: srgbToLinear(0.165), g: srgbToLinear(0.152), b: srgbToLinear(0.135) };
+const MARK_R = srgbToLinear(0.055), MARK_G = srgbToLinear(0.055), MARK_B = srgbToLinear(0.062);
 
 export class SkidMarks {
   mesh: THREE.InstancedMesh;
@@ -23,7 +28,7 @@ export class SkidMarks {
     geo.rotateX(-Math.PI / 2); // flat on ground
     const mat = new THREE.MeshBasicMaterial({
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.46,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -35,7 +40,7 @@ export class SkidMarks {
     this.ages = new Float32Array(MAX);
     this.baseColors = new Float32Array(MAX * 3);
     // init all colors to road-ish (transparent black via color darkening trick)
-    const c = new THREE.Color(0.05, 0.05, 0.06);
+    const c = new THREE.Color(MARK_R, MARK_G, MARK_B);
     for (let i = 0; i < MAX; i++) {
       this.mesh.setColorAt(i, c);
       this.baseColors[i * 3] = c.r; this.baseColors[i * 3 + 1] = c.g; this.baseColors[i * 3 + 2] = c.b;
@@ -58,7 +63,7 @@ export class SkidMarks {
     this.m4.compose(this.pos, this.q, this.scale);
     this.mesh.setMatrixAt(i, this.m4);
     this.mesh.instanceMatrix.needsUpdate = true;
-    const c = new THREE.Color(0.02 * dark, 0.02 * dark, 0.023 * dark);
+    const c = new THREE.Color(MARK_R * dark, MARK_G * dark, MARK_B * dark);
     this.mesh.setColorAt(i, c);
     this.baseColors[i * 3] = c.r; this.baseColors[i * 3 + 1] = c.g; this.baseColors[i * 3 + 2] = c.b;
     this.ages[i] = 0;
@@ -68,8 +73,7 @@ export class SkidMarks {
 
   update(dt: number) {
     if (this.persistent) return;
-    // fade colors toward road gray
-    const target = new THREE.Color(0.17, 0.175, 0.19);
+    // fade colors toward the road's own linear asphalt color
     const c = new THREE.Color();
     let dirty = false;
     for (let i = 0; i < this.mesh.count; i++) {
@@ -78,9 +82,9 @@ export class SkidMarks {
       const t = Math.min(1, this.ages[i] / 14);
       const b0 = this.baseColors[i * 3], b1 = this.baseColors[i * 3 + 1], b2 = this.baseColors[i * 3 + 2];
       c.setRGB(
-        b0 + (target.r - b0) * t,
-        b1 + (target.g - b1) * t,
-        b2 + (target.b - b2) * t,
+        b0 + (FADE_TARGET.r - b0) * t,
+        b1 + (FADE_TARGET.g - b1) * t,
+        b2 + (FADE_TARGET.b - b2) * t,
       );
       this.mesh.setColorAt(i, c);
       dirty = true;

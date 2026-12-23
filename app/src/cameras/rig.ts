@@ -97,8 +97,11 @@ export class CameraRig {
       case 'chase':
       case 'chasefar': {
         const far = this.mode === 'chasefar';
-        const dist = ((far ? 10.5 : 7.2) + speed * 0.09) * this.chaseZoom;
-        const height = ((far ? 3.6 : 2.5) + speed * 0.018) * (0.75 + 0.25 * this.chaseZoom);
+        // tighter than before: at 180 km/h the old (7.2 + v*0.09) shrank the
+        // car to a speck in the wide phone FOV. Still pulls back with speed,
+        // just half as fast.
+        const dist = ((far ? 9.4 : 6.6) + speed * 0.055) * this.chaseZoom;
+        const height = ((far ? 3.3 : 2.3) + speed * 0.013) * (0.75 + 0.25 * this.chaseZoom);
         // behind car along its heading (+ look-around offset), damped
         const lookYaw = car.yaw + this.chaseLook;
         const backX = -Math.cos(lookYaw), backZ = -Math.sin(lookYaw);
@@ -111,7 +114,7 @@ export class CameraRig {
         this.pos.z = damp(this.pos.z, tz, lambda, dt);
         _look.set(car.x + car.vx * 0.18, car.y + 0.85, car.z + car.vz * 0.18);
         this.lookAt.lerp(_look, 1 - Math.exp(-9 * dt));
-        if (this.fovBoost) wantFov = baseFov + clamp(speed * 0.24, 0, 14);
+        if (this.fovBoost) wantFov = baseFov + clamp(speed * 0.20, 0, 9);
         break;
       }
       case 'hood': {
@@ -180,8 +183,11 @@ export class CameraRig {
       }
     }
 
-    // terrain clamp
-    const gy = this.groundY(this.pos.x, this.pos.z) + 0.5;
+    // terrain clamp: keep the eye above the ground with a little clearance —
+    // the analytic sample sits below the coarse LOD mesh in dips, and a
+    // margin-0 clamp left the camera INSIDE hillsides when the car went
+    // off-road across slopes
+    const gy = this.groundY(this.pos.x, this.pos.z) + 1.1;
     if (this.pos.y < gy) this.pos.y = gy;
 
     // shake

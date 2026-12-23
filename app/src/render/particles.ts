@@ -85,7 +85,9 @@ export class Particles {
     this.maxLife[i] = life;
     this.size[i] = size;
     this.growth[i] = growth;
-    this.alpha[i] = 0.5;
+    // 0.5 alpha + bloom turned every slip into a blinding white orb; 0.3
+    // reads as smoke, not a flare
+    this.alpha[i] = 0.3;
   }
 
   update(dt: number) {
@@ -103,7 +105,7 @@ export class Particles {
       this.vel[i * 3] *= 1 - 0.7 * dt;
       this.vel[i * 3 + 2] *= 1 - 0.7 * dt;
       const t = this.life[i] / this.maxLife[i];
-      this.alpha[i] = Math.min(0.5, t * 0.9);
+      this.alpha[i] = Math.min(0.3, t * 0.62);
       this.size[i] += this.growth[i] * dt;
     }
     (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
