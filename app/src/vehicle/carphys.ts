@@ -94,6 +94,13 @@ const K_SPRING_F = 66000;
 const K_SPRING_R = 74000;
 const K_ARB = 24000;
 const WHEELBASE = A_CG + B_CG;
+// vertical body dynamics: real gravity + spring-damper suspension. K_V/C_V are
+// per-mass (accel units): body frequency ~2.1 Hz, damping ratio ~0.8 — the
+// classic planted-but-alive feel. SAG compensates the static spring droop so
+// equilibrium ride height stays exactly RIDE_HEIGHT.
+const K_V = 170;
+const C_V = 21;
+const SAG = G / K_V;
 const GEARS = [3.42, 2.19, 1.56, 1.19, 0.97, 0.81];
 const FINAL_DRIVE = 3.68;
 const IDLE_RPM = 900;
@@ -233,6 +240,9 @@ export function stepCar(
   let fWX = 0, fWZ = 0, moment = 0;
   const tire = SPORT_TIRE;
   const ghHeights = [0, 0, 0, 0];
+  // ballistic frames use LAST step's airborne flag: mid-air there is no
+  // contact patch — no grip, no drive reaction, wheels just spin
+  const inAir = car.airborne;
 
   for (let i = 0; i < 4; i++) {
     const w = car.wheels[i];
@@ -245,9 +255,11 @@ export function stepCar(
     ghHeights[i] = _g.h;
 
     const fz = Fzs[i];
-    w.Fz = fz;
+    w.Fz = inAir ? 0 : fz;
     const kSpring = wp.front ? K_SPRING_F * tuning.springF : K_SPRING_R * tuning.springR;
-    w.compression = damp(w.compression, clamp(fz / kSpring, 0, MAX_TRAVEL), 26, dt);
+    w.compression = inAir
+      ? damp(w.compression, 0, 9, dt)          // wheels droop in the air
+      : damp(w.compression, clamp(fz / kSpring, 0, MAX_TRAVEL), 26, dt);
 
     // world offset of wheel
     const rWx = wp.x * fX + wp.z * lX;
@@ -256,6 +268,7 @@ export function stepCar(
     const vAtX = car.vx - car.yawRate * rWz;
     const vAtZ = car.vz + car.yawRate * rWx;
 
+    if (!inAir) {
     // wheel frame axes (front wheels steered)
     const sa = wp.front ? w.steerAngle : 0;
     const cA = Math.cos(sa), sA = Math.sin(sa);
@@ -290,17 +303,22 @@ export function stepCar(
     fWX += fwx;
     fWZ += fwz;
     moment += rWx * fwz - rWz * fwx;
+    } else {
+      // airborne: no contact — forces read zero, slips undefined
+      w.fx = 0; w.fy = 0; w.fxS = 0; w.fyS = 0;
+      w.slipAngle = 0; w.slipRatio = 0;
+    }
 
     // ---- wheel spin dynamics ----
     const isDriven = drivenIdx.includes(i);
     let Tnet = 0;
     if (isDriven && car.gear !== 0) {
       // anti-creep: no drive torque when nearly stopped without throttle
-      if (!(Math.abs(vLongW) < 0.3 && input.throttle < 0.06)) {
+      if (!(Math.abs(vAtX * fX + vAtZ * fZ) < 0.3 && input.throttle < 0.06 && !inAir)) {
         Tnet += perWheelDrive;
       }
     }
-    Tnet += -w.fx * WHEEL_R;                 // ground reaction on the wheel
+    Tnet += -w.fx * WHEEL_R;                 // ground reaction on the wheel (0 in air)
     const brakeBias = wp.front ? tuning.brakeBias : 1 - tuning.brakeBias;
     let Tbrake = input.brake * 2550 * brakeBias * 2;
     if (input.handbrake && !wp.front) Tbrake += 2800;
@@ -310,8 +328,8 @@ export function stepCar(
     const dOmegaBrake = (Tbrake / WHEEL_I) * dt;
     if (Math.abs(dOmegaBrake) >= Math.abs(w.omega)) w.omega = 0;
     else w.omega -= Math.sign(w.omega) * dOmegaBrake;
-    // rolling resistance
-    w.omega -= w.omega * (0.05 + (_g.surf >= 2 ? 0.16 : 0)) * dt;
+    // rolling resistance (none in the air)
+    if (!inAir) w.omega -= w.omega * (0.05 + (_g.surf >= 2 ? 0.16 : 0)) * dt;
     w.omega = clamp(w.omega, -300, 300);
   }
 
@@ -374,13 +392,24 @@ export function stepCar(
   car.ayB = damp(car.ayB, ayBody, 9, dt);
   car.engineLoad = damp(car.engineLoad, input.throttle, 8, dt);
 
-  // ---------------- vertical (suspension follow + airborne) ----------------
+  // ---------------- vertical (real gravity + suspension spring-damper) ----------------
   const gy = (ghHeights[0] + ghHeights[1] + ghHeights[2] + ghHeights[3]) / 4;
-  const targetY = gy + RIDE_HEIGHT;
+  const targetY = gy + RIDE_HEIGHT + SAG;
   // airborne: body is still up where the crest launched it while the target
   // has already dropped to the valley floor (slope-safe: converges to 0 at rest)
   car.airborne = (car.y - targetY) > 0.18;
-  car.vy = damp(car.vy, (targetY - car.y) * 26, 16, dt);
+  // vertical accel = gravity + suspension spring-damper (explicit form):
+  // gravity ALWAYS acts (real ballistic arcs off crests — the old
+  // velocity-follower glued the car to the ground and killed every jump);
+  // the spring only engages when the body sits below its rest height
+  // (compression > 0), exactly like a real corner of the car
+  const dyRest = targetY - car.y;
+  let ay = -G;
+  if (!car.airborne && dyRest > 0) {
+    const dy = Math.min(dyRest, MAX_TRAVEL);   // bottom-out clamp
+    ay += dy * K_V - car.vy * C_V;
+  }
+  car.vy += ay * dt;
   car.y += car.vy * dt;
 
   // ---------------- visual pitch/roll ----------------

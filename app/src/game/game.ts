@@ -91,6 +91,7 @@ export class Game {
   private odo = 0;              // session odometer (meters)
   private topKmh = 0;           // session top speed (km/h) — pause menu bragging rights
   private audioWatch = 0;       // sound self-heal timer (see render loop)
+  private obsBuf: number[] = []; // tree/rock collider scratch buffer
   private roadHint = 0;         // path node hint for cheap nearest-road lookups
   private autoHint = 0;         // autopilot's own path-node hint
   private autoState = makeAutoState();
@@ -285,7 +286,14 @@ export class Game {
     const audioKick = () => this.audio.unlock();
     window.addEventListener('pointerdown', audioKick, { passive: true });
     window.addEventListener('keydown', audioKick, { passive: true });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.audio.unlock(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        // background tabs keep playing otherwise — the 'sound forever' bug
+        this.audio.suspendCtx();
+      } else {
+        this.audio.unlock();
+      }
+    });
 
     // ---- desktop mouse look + wheel zoom (orbit/photo/free/chase peek) ----
     let dragging = false;
@@ -396,6 +404,42 @@ export class Game {
     }
     this.dayTime = s.dayTime;
     this.hud.setMinimapSegs(this.segsForMinimap());
+  }
+
+  // ================= world collisions =================
+  /** trees + rocks are solid now: circle colliders from the deterministic
+      placement cache. Impact = positional push-out + damped reflection +
+      yaw shove + a real thump. Cheap: chunk rects reject most candidates. */
+  private collideWorld() {
+    const car = this.car;
+    const obs = this.obsBuf;
+    obs.length = 0;
+    this.props.collectObstacles(car.x, car.z, 3.4, obs);
+    for (let i = 0; i + 2 < obs.length; i += 3) {
+      const ox = obs[i], oz = obs[i + 1], orad = obs[i + 2];
+      const R = orad + 0.9;                       // car half-width
+      let dx = car.x - ox, dz = car.z - oz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= R * R) continue;
+      const d = Math.max(Math.sqrt(d2), 0.01);
+      dx /= d; dz /= d;                           // normal: obstacle -> car
+      car.x = ox + dx * R;                        // push out of the solid
+      car.z = oz + dz * R;
+      const vn = car.vx * dx + car.vz * dz;
+      if (vn >= 0) continue;                      // already separating
+      const impact = -vn;                         // closing speed
+      car.vx -= dx * vn * 1.38;                   // reflect, e = 0.38
+      car.vz -= dz * vn * 1.38;
+      car.vx *= 0.94; car.vz *= 0.94;             // scrape friction
+      // yaw shove: hit on the left swings the nose right (and vice versa)
+      const sn = Math.sin(car.yaw), cs = Math.cos(car.yaw);
+      const side = dx * -sn + dz * cs;            // normal · car-left
+      car.yawRate = clamp(car.yawRate - side * Math.min(2.2, impact * 0.16), -3.6, 3.6);
+      if (impact > 1.2) {
+        this.audio.thump(clamp(impact / 12, 0.3, 1));
+        try { navigator.vibrate?.([26, 46, 18]); } catch { /* unsupported */ }
+      }
+    }
   }
 
   // ================= driver assistance =================
@@ -663,7 +707,14 @@ export class Game {
   private step(dt: number) {
     this.time += dt;
     if (this.touch) this.touch.update();
-    if (this.paused || this.photoMode) return;
+    if (this.paused || this.photoMode) {
+      // the render loop keeps stepping, but physics is frozen — every audio
+      // gain would stay at its last value FOREVER (the 'drone while paused'
+      // bug). Duck everything; the horn can't stick on either.
+      this.audio.duck();
+      this.audio.setHorn(false);
+      return;
+    }
     const inp = this.frameInput ?? this.input.poll(dt, false);
 
     // build car input (free cam owns WASD — mute the car while flying)
@@ -711,6 +762,7 @@ export class Game {
       ci.clutchKick = false;
     }
     stepCar(this.car, ci, dt, (x, z, out) => this.world.ground(x, z, out), this.tuning);
+    this.collideWorld();
     this.odo += Math.hypot(this.car.vx, this.car.vz) * dt;
     const kmh = Math.hypot(this.car.vx, this.car.vz) * 3.6;
     if (kmh > this.topKmh) this.topKmh = kmh;
@@ -865,15 +917,22 @@ export class Game {
     // autopilot (after physics consumed this frame's input, computes next)
     this.updateAuto(dt);
 
-    // audio (frame-rate based params)
+    // audio (frame-rate based params) — SKIPPED while paused: step() ducks
+    // every source to zero, and re-applying drive levels here each frame
+    // would override that and drone forever (the 'sound never stops' bug).
+    // The 2s unlock poke stays active in both states so a killed context
+    // still self-heals, but a hidden tab stays suspended (rAF is stopped
+    // while hidden, so the poke can't fight the suspend either).
     const rpmNorm = clamp((this.car.rpm - 900) / (7600 - 900), 0, 1);
-    const rearSlip = Math.max(
-      Math.abs(this.car.wheels[2].slipAngle) + Math.abs(this.car.wheels[2].slipRatio) * 0.6,
-      Math.abs(this.car.wheels[3].slipAngle) + Math.abs(this.car.wheels[3].slipRatio) * 0.6,
-    );
-    const suspImpact = Math.max(0, -this.car.vy);
-    this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact);
-    this.audio.setHorn(inp.horn && !this.paused);
+    if (!this.paused && !this.photoMode) {
+      const rearSlip = Math.max(
+        Math.abs(this.car.wheels[2].slipAngle) + Math.abs(this.car.wheels[2].slipRatio) * 0.6,
+        Math.abs(this.car.wheels[3].slipAngle) + Math.abs(this.car.wheels[3].slipRatio) * 0.6,
+      );
+      const suspImpact = Math.max(0, -this.car.vy);
+      this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact);
+      this.audio.setHorn(inp.horn);
+    }
     // sound self-heal: some browsers kill or never-start the context outside
     // gestures (strict autoplay, iOS media interruptions, device swaps). Every
     // 2s poke it — unlock() bootstraps if never built, resumes if suspended,

@@ -33,7 +33,7 @@ non-negotiable; graphics are a live user-controlled dial from "almost off" to
 - `src/game` — drift scoring (angle x speed x duration, combo banking), lap
   timer, teleport/respawn, first-launch auto-benchmark, thermal governor
 
-## Verified behaviors (12/12 headless physics tests)
+## Verified behaviors (17 headless physics checks)
 0-100 km/h 3.98 s · top 292 km/h · 100-0 in 39.6 m · handbrake drift entry
 (-39 deg beta) · sustained drift 80% of window without spin-out · assist
 recovery · surface grip delta · reverse · suspension settle · no NaN under abuse

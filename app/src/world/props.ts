@@ -43,6 +43,10 @@ export class Props {
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
   activeTreeCount = 0;
+  // solid obstacles for the car to hit: per-chunk flat lists of [x, z, radius].
+  // Deterministic placement (chunk-hashed) means this cache is always in sync
+  // with what the meshes render — no extra ground queries per frame.
+  private colliders = new Map<string, number[]>();
 
   constructor(private world: World, vegetation: number) {
     const tGeo = treeGeometry();
@@ -108,10 +112,13 @@ export class Props {
   /** Rebuild vegetation instances around a world position using the visible chunk keys. */
   rebuildAround(carX: number, carZ: number, chunkKeys: Iterable<string>) {
     const dens = this.vegetation;
-    if (dens <= 0.01) { this.trees.count = 0; this.rocks.count = 0; this.activeTreeCount = 0; return; }
+    if (dens <= 0.01) { this.trees.count = 0; this.rocks.count = 0; this.activeTreeCount = 0; this.colliders.clear(); return; }
     let ti = 0, ri = 0;
+    const keysSet = new Set<string>();
     for (const key of chunkKeys) {
+      keysSet.add(key);
       const [cx, cz] = key.split(',').map(Number);
+      const solids: number[] = [];
       const rnd = mulberry32(hash2(cx, cz, 1234) * 0xffffffff | 0);
       const attempts = Math.round(26 * dens);
       for (let i = 0; i < attempts; i++) {
@@ -124,15 +131,20 @@ export class Props {
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - 0.15, z), this.q, this.sc.set(s, s * (0.85 + rnd() * 0.5), s));
           this.trees.setMatrixAt(ti++, this.m4);
+          solids.push(x, z, 0.3 * s + 0.12);       // trunk collider
         }
         if (rnd() < 0.3 && ri < this.rocks.instanceMatrix.count) {
           const s = 0.4 + rnd() * 1.6;
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - s * 0.3, z), this.q, this.sc.set(s, s * 0.7, s));
           this.rocks.setMatrixAt(ri++, this.m4);
+          solids.push(x, z, 0.72 * s + 0.08);      // rock collider
         }
       }
+      this.colliders.set(key, solids);
     }
+    // drop chunks that streamed out
+    for (const k of this.colliders.keys()) if (!keysSet.has(k)) this.colliders.delete(k);
     this.trees.count = ti;
     this.rocks.count = ri;
     this.trees.instanceMatrix.needsUpdate = true;
@@ -140,5 +152,27 @@ export class Props {
     this.trees.computeBoundingSphere();
     this.rocks.computeBoundingSphere();
     this.activeTreeCount = ti;
+  }
+
+  /** solid obstacles near (x, z) within r meters → out flat [x, z, radius, ...].
+      Called every physics step: chunk rects reject most entries in O(1). */
+  collectObstacles(x: number, z: number, r: number, out: number[]) {
+    for (const [key, solids] of this.colliders) {
+      if (solids.length === 0) continue;
+      const cx = Number(key.split(',')[0]) * 128 + 64;
+      const cz = Number(key.split(',')[1]) * 128 + 64;
+      const half = 64;
+      const nx = Math.max(cx - half, Math.min(x, cx + half));
+      const nz = Math.max(cz - half, Math.min(z, cz + half));
+      const ddx = x - nx, ddz = z - nz;
+      if (ddx * ddx + ddz * ddz > r * r) continue;   // chunk rect out of reach
+      for (let i = 0; i + 2 < solids.length; i += 3) {
+        const dx = x - solids[i], dz = z - solids[i + 1];
+        const rr = r + solids[i + 2];
+        if (dx * dx + dz * dz <= rr * rr) {
+          out.push(solids[i], solids[i + 1], solids[i + 2]);
+        }
+      }
+    }
   }
 }

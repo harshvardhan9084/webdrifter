@@ -4,6 +4,9 @@
 import { makeCar, stepCar, CarState, CarInput, DEFAULT_TUNING, CarTuning } from './carphys';
 import { clamp } from '../core/mathx';
 
+const RIDE_HEIGHT = 0.36;                 // mirrors carphys (kept in sync)
+const MAXDIP = 0.23;                      // bottom-out travel + epsilon
+
 // Flat asphalt world
 let calls = 0;
 function ground(x: number, z: number, out: { h: number; surf: number }) {
@@ -165,6 +168,41 @@ console.log('--------------------------------');
   for (let i = 0; i < 120 * 1.5; i++) stepCar(carB, { throttle: 0.2, brake: 0, steer: 0.6, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false }, DT, grass, DEFAULT_TUNING);
   const yawGrass = Math.abs(carB.yawRate);
   check('grass grips less than asphalt (more understeer)', yawGrass < yawAsphalt * 0.85, `asphalt=${yawAsphalt.toFixed(2)} grass=${yawGrass.toFixed(2)}`);
+}
+
+// 11. Airborne: real gravity, no tire grip, no steer authority
+{
+  const car = makeCar();
+  car.y = RIDE_HEIGHT + 2.0;               // 2 m above rest height
+  car.vy = 3.0;                            // just launched upward
+  const input: CarInput = { throttle: 1, brake: 0, steer: 0.7, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false };
+  const N = 40;                            // ~0.33s of flight
+  let airFrames = 0;
+  for (let i = 0; i < N; i++) {
+    stepCar(car, input, DT, ground, DEFAULT_TUNING);
+    if (car.airborne) airFrames++;
+  }
+  // gravity: vy after 0.33s from +3 should be ~ 3 - 9.81*0.33 ≈ -0.24
+  const vyErr = Math.abs(car.vy - (3.0 - 9.81 * N * DT));
+  // no traction: vx must remain ~0 (no drive force), yaw unchanged (no steer authority)
+  check('airborne follows real gravity', airFrames === N && vyErr < 0.15, `vy=${car.vy.toFixed(2)} (expected ${(3.0 - 9.81 * N * DT).toFixed(2)}) air=${airFrames}/${N}`);
+  check('airborne: no drive traction (vx stays ~0)', Math.abs(car.vx) < 0.6, `vx=${car.vx.toFixed(2)} omega=${car.wheels[2].omega.toFixed(1)}`);
+  check('airborne: no steer authority', Math.abs(car.yawRate) < 0.25, `yawRate=${car.yawRate.toFixed(3)}`);
+}
+
+// 12. Landing: suspension catches a 2m drop, no tunneling, settles at ride height
+{
+  const car = makeCar();
+  car.y = RIDE_HEIGHT + 2.0;
+  car.vy = 0;
+  const input: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, clutchKick: false, shiftUp: false, shiftDown: false };
+  let minY = car.y;
+  for (let i = 0; i < 120 * 5; i++) {
+    stepCar(car, input, DT, ground, DEFAULT_TUNING);
+    minY = Math.min(minY, car.y);
+  }
+  check('landing settles at ride height', Math.abs(car.y - RIDE_HEIGHT) < 0.02 && Math.abs(car.vy) < 0.08, `y=${car.y.toFixed(3)} (rest ${RIDE_HEIGHT}) vy=${car.vy.toFixed(3)}`);
+  check('landing: body never sinks through ground', minY > RIDE_HEIGHT - MAXDIP, `minY=${minY.toFixed(3)} (floor ${ (RIDE_HEIGHT - MAXDIP).toFixed(3) })`);
 }
 
 console.log('--------------------------------');

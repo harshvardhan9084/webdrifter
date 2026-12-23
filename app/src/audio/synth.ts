@@ -9,6 +9,8 @@ export class SynthAudio {
   private osc2!: OscillatorNode;
   private osc3!: OscillatorNode;
   private osc4!: OscillatorNode; // 3rd-harmonic layer — the part phone speakers reproduce
+  private modOsc!: OscillatorNode;   // exhaust firing pulse (amplitude modulator)
+  private modDepth!: GainNode;       // its depth — zeroed when ducked
   private engineNoise!: AudioBufferSourceNode;
   private engineNoiseGain!: GainNode;
   private engineFilter!: BiquadFilterNode;
@@ -44,6 +46,24 @@ export class SynthAudio {
     if (this.ctx && this.ctx.state !== 'running') {
       this.ctx.resume().catch(() => { /* denied — next gesture retries */ });
     }
+  }
+
+  /** pause menu / photo mode: ramp every continuous source to zero fast so
+      the game goes SILENT instead of droning forever with frozen gains */
+  duck() {
+    if (!this.started || !this.ctx) return;
+    const T = this.ctx.currentTime;
+    this.engineGain.gain.setTargetAtTime(0, T, 0.07);
+    this.engineNoiseGain.gain.setTargetAtTime(0, T, 0.07);
+    this.tireGain.gain.setTargetAtTime(0, T, 0.05);
+    this.windGain.gain.setTargetAtTime(0, T, 0.09);
+    this.modDepth.gain.setTargetAtTime(0, T, 0.07);
+  }
+
+  /** hard silence for tab-hide: browsers keep playing suspended-timers tabs
+      otherwise, which reads as 'the tab plays sound forever' */
+  suspendCtx() {
+    if (this.ctx && this.ctx.state === 'running') this.ctx.suspend().catch(() => { /* ignore */ });
   }
 
   /** 'none' | 'suspended' | 'interrupted' | 'running' | 'closed' — surfaced in
@@ -95,18 +115,30 @@ export class SynthAudio {
       this.osc1.type = 'sawtooth';
       this.osc2 = ctx.createOscillator(); // half order (square)
       this.osc2.type = 'square';
-      this.osc3 = ctx.createOscillator(); // detuned growl
-      this.osc3.type = 'sawtooth';
+      this.osc3 = ctx.createOscillator(); // octave layer (was 1.507x detune —
+      this.osc3.type = 'sawtooth';        // dissonant beating = horror drone)
       this.osc4 = ctx.createOscillator(); // 3rd harmonic (square) — 55Hz fundamentals
       this.osc4.type = 'square';          // are inaudible on phone speakers
       const g2 = ctx.createGain(); g2.gain.value = 0.45;
-      const g3 = ctx.createGain(); g3.gain.value = 0.3;
-      const g4 = ctx.createGain(); g4.gain.value = 0.5;
+      const g3 = ctx.createGain(); g3.gain.value = 0.16;
+      const g4 = ctx.createGain(); g4.gain.value = 0.35;
       this.osc1.connect(this.engineGain);
       this.osc2.connect(g2); g2.connect(this.engineGain);
       this.osc3.connect(g3); g3.connect(this.engineGain);
       this.osc4.connect(g4); g4.connect(this.engineGain);
       this.osc1.start(); this.osc2.start(); this.osc3.start(); this.osc4.start();
+
+      // exhaust firing pulse: a sine at half the crank frequency amplitude-
+      // modulates the engine bus — turns the static drone into a mechanical
+      // pulse you can almost count cylinders on. Zeroed when ducked.
+      this.modOsc = ctx.createOscillator();
+      this.modOsc.type = 'sine';
+      this.modOsc.frequency.value = 30;
+      this.modDepth = ctx.createGain();
+      this.modDepth.gain.value = 0;
+      this.modOsc.connect(this.modDepth);
+      this.modDepth.connect(this.engineGain.gain);
+      this.modOsc.start();
 
       // engine texture noise
       const nbuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
@@ -166,27 +198,31 @@ export class SynthAudio {
     const T = this.ctx.currentTime;
     const ramp = (p: AudioParam, v: number, tc = 0.045) => p.setTargetAtTime(v, T, tc);
 
-    // engine: base freq tracks rpm; pitch of osc2 = 0.5x, osc3 slightly detuned,
+    // engine: base freq tracks rpm; osc2 = 0.5x, osc3 = octave (consonant),
     // osc4 rides the 3rd harmonic so the tone survives tiny speakers
     const f = 55 + rpmNorm * 235;
     ramp(this.osc1.frequency, f, 0.03);
     ramp(this.osc2.frequency, f * 0.502, 0.03);
-    ramp(this.osc3.frequency, f * 1.507, 0.03);
+    ramp(this.osc3.frequency, f * 2.0, 0.03);
     ramp(this.osc4.frequency, f * 3.02, 0.03);
-    const eVol = (0.22 + 0.5 * load * rpmNorm * 1.25) * this.vol.engine;
-    ramp(this.engineGain.gain, Math.min(0.62, eVol));
+    // firing pulse at half crank freq; deeper with load — mechanical, not creepy
+    ramp(this.modOsc.frequency, Math.max(8, f * 0.5), 0.03);
+    ramp(this.modDepth.gain, 0.06 + load * 0.13, 0.05);
+    // idle was a 0.15 drone forever — a real idle is a murmur
+    const eVol = (0.115 + 0.5 * load * rpmNorm * 1.25) * this.vol.engine;
+    ramp(this.engineGain.gain, Math.min(0.55, eVol));
     ramp(this.engineFilter.frequency, 700 + rpmNorm * 2600 + load * 1000);
-    ramp(this.engineNoiseGain.gain, 0.02 + load * 0.05);
+    ramp(this.engineNoiseGain.gain, 0.008 + load * 0.02);   // hiss dialed way back
 
-    // tires
-    const squeal = Math.max(0, tireSlip) * (offRoad ? 0.25 : 1);
-    ramp(this.tireGain.gain, Math.min(0.55, squeal * 0.48) * this.vol.tires, 0.06);
-    ramp(this.tireFilter.frequency, offRoad ? 420 : 1150 + squeal * 850 + speed * 4, 0.08);
+    // tires: squeal only on real slip (small flex is silent), warmer band
+    const squeal = Math.max(0, tireSlip - 0.09) * (offRoad ? 0.22 : 1);
+    ramp(this.tireGain.gain, Math.min(0.4, squeal * 0.34) * this.vol.tires, 0.06);
+    ramp(this.tireFilter.frequency, offRoad ? 420 : 880 + squeal * 620 + speed * 3, 0.08);
 
-    // wind
+    // wind: air rush, not a haunted flute
     const w = Math.min(1, (speed / 55) ** 2);
-    ramp(this.windGain.gain, w * 0.55 * this.vol.wind, 0.12);
-    ramp(this.windFilter.frequency, 350 + speed * 26, 0.12);
+    ramp(this.windGain.gain, w * 0.3 * this.vol.wind, 0.12);
+    ramp(this.windFilter.frequency, 260 + speed * 18, 0.12);
 
     // suspension thump on hard landings
     this.thumpTimer -= dt;
@@ -202,12 +238,12 @@ export class SynthAudio {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = 'sine';
-    o.frequency.value = 62 + strength * 30;
-    o.frequency.exponentialRampToValueAtTime(34, ctx.currentTime + 0.14);
-    g.gain.value = 0.5 * strength;
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+    o.frequency.value = 95 + strength * 55;   // thud, not 34Hz horror rumble
+    o.frequency.exponentialRampToValueAtTime(48, ctx.currentTime + 0.11);
+    g.gain.value = 0.3 * strength;
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
     o.connect(g); g.connect(this.master);
-    o.start(); o.stop(ctx.currentTime + 0.18);
+    o.start(); o.stop(ctx.currentTime + 0.14);
   }
 
   /** sustained two-tone horn (H key / gamepad A); on=false releases */
@@ -225,10 +261,10 @@ export class SynthAudio {
       o1.frequency.value = 423; o2.frequency.value = 318; // dual car-horn interval
       o1.connect(g); o2.connect(g);
       const f = ctx.createBiquadFilter();
-      f.type = 'lowpass'; f.frequency.value = 2400;
+      f.type = 'lowpass'; f.frequency.value = 1700;
       g.connect(f); f.connect(this.master);
       o1.start(); o2.start();
-      g.gain.setTargetAtTime(0.16, ctx.currentTime, 0.02); // bus gain already scales by master
+      g.gain.setTargetAtTime(0.11, ctx.currentTime, 0.02); // bus gain already scales by master
       this.hornNodes = { o1, o2, g };
     } else if (this.hornNodes) {
       const { o1, o2, g } = this.hornNodes;
@@ -244,8 +280,8 @@ export class SynthAudio {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = 'triangle';
-    o.frequency.value = 1400;
-    g.gain.value = 0.12;
+    o.frequency.value = 1150;
+    g.gain.value = 0.085;
     g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
     o.connect(g); g.connect(this.master);
     o.start(); o.stop(ctx.currentTime + 0.08);
@@ -262,7 +298,7 @@ export class SynthAudio {
       o.frequency.value = freq;
       const t0 = ctx.currentTime + i * 0.09;
       g.gain.setValueAtTime(0, t0);
-      g.gain.linearRampToValueAtTime(0.14, t0 + 0.02);
+      g.gain.linearRampToValueAtTime(0.1, t0 + 0.02);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
       o.connect(g); g.connect(this.master);
       o.start(t0); o.stop(t0 + 0.24);
