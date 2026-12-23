@@ -15,6 +15,7 @@ export interface MenuCallbacks {
   tuning(): Record<string, number | boolean>;
   setTuning(key: string, value: number | boolean): void;
   lapInfo(): { last: number; best: number };
+  audioState(): string;
   sessionStats(): {
     distKm: number; score: number; bestDrift: number; bestLap: number; clock: string;
     topKmh: number; auto: string;
@@ -357,6 +358,16 @@ export class Menus {
         body.appendChild(toggleRow('TIRE TELEMETRY', () => s.showTelemetry, (v) => this.store.set('showTelemetry', v)));
       }
       if (tab === 'audio') {
+        // live engine status — silence becomes diagnosable instead of mystical
+        const st = this.cb.audioState();
+        const ok = st === 'running';
+        const stat = el('div', 'wd-row wd-audiostat' + (ok ? ' wd-ok' : ' wd-warn'),
+          `<span>SOUND ENGINE</span><b>${st.toUpperCase()}</b>`);
+        body.appendChild(stat);
+        if (!ok) {
+          body.appendChild(el('div', 'wd-note',
+            'Not running yet — close this menu and tap the road once. Browsers only allow sound to start on a touch or key press.'));
+        }
         body.appendChild(range('MASTER', 0, 1, 0.05, () => s.volMaster, (v) => this.store.set('volMaster', v)));
         body.appendChild(range('ENGINE', 0, 1, 0.05, () => s.volEngine, (v) => this.store.set('volEngine', v)));
         body.appendChild(range('TIRES', 0, 1, 0.05, () => s.volTires, (v) => this.store.set('volTires', v)));
@@ -793,6 +804,15 @@ const MENU_CSS = `
 .wd-bindrow span { font-size: 11px; letter-spacing: .1em; color: rgba(255,255,255,0.75); }
 .wd-bindrow b { font-size: 12px; color: #ffb340; letter-spacing: .08em; }
 .wd-bindrow.wd-listening { border-color: rgba(255,179,64,0.6); }
+.wd-audiostat {
+  justify-content: space-between;
+  background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 10px; padding: 9px 14px; margin: 6px 0;
+}
+.wd-audiostat span { font-size: 11px; letter-spacing: .12em; color: rgba(255,255,255,0.75); }
+.wd-audiostat b { font-size: 12px; letter-spacing: .1em; font-variant-numeric: tabular-nums; }
+.wd-audiostat.wd-ok b { color: #59e08b; }
+.wd-audiostat.wd-warn b { color: #ffb340; }
 
 /* compact rotated/landscape phones: denser menus */
 body.wd-small .wd-panel { padding: 12px; border-radius: 14px; }

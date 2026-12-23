@@ -1,6 +1,6 @@
 // WEBDRIFTER service worker: offline-capable app shell.
 // Relative scope ('./') so it works at GitHub Pages project paths.
-const VERSION = 'wd-aee88e34';
+const VERSION = 'wd-adb8212c';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (e) => {

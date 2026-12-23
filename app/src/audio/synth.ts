@@ -17,6 +17,7 @@ export class SynthAudio {
   private windGain!: GainNode;
   private windFilter!: BiquadFilterNode;
   private started = false;
+  private building = false;
   private vol = { master: 0.8, engine: 0.7, tires: 0.8, wind: 0.6 };
   private thumpTimer = 0;
   private hornNodes: { o1: OscillatorNode; o2: OscillatorNode; g: GainNode } | null = null;
@@ -30,23 +31,47 @@ export class SynthAudio {
   }
 
   /** resume a suspended context (tab switch, media interruption, iOS quirks).
-      Cheap to call from any gesture — no-ops when running or not started. */
+      ALSO bootstraps a fresh start() when no context exists yet — this runs
+      inside gesture handlers (pointerdown/keydown), the only place browsers
+      allow audio to begin. Cheap no-op when everything is already running. */
   unlock() {
-    if (!this.started || !this.ctx) return;
-    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => { /* denied */ });
+    if (!this.started) {
+      // a previous start() died (autoplay policy, missing gesture, whatever):
+      // retry NOW, inside the gesture, where resume is actually allowed
+      void this.start();
+      return;
+    }
+    if (this.ctx && this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => { /* denied — next gesture retries */ });
+    }
+  }
+
+  /** 'none' | 'suspended' | 'interrupted' | 'running' | 'closed' — surfaced in
+      Settings ▸ AUDIO so silence is diagnosable from a screenshot */
+  get state(): string {
+    return this.ctx ? this.ctx.state : 'none';
   }
 
   /** true once the graph built successfully (diagnostics/toasts) */
   get ready(): boolean { return this.started; }
 
   async start() {
-    if (this.started) return;
+    if (this.started || this.building) return;
+    this.building = true;
     try {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new Ctx();
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return; // no WebAudio at all — stay silent, stay alive
+      // reuse a context from a failed earlier attempt — re-creating one on
+      // every retry leaks AudioContexts on some browsers
+      if (!this.ctx) this.ctx = new Ctx();
       const ctx = this.ctx;
-      await ctx.resume();
-
+      // resume is a REQUEST, not a gate: the old code `await ctx.resume()`
+      // here aborted the WHOLE build when autoplay policy denied it — one
+      // rejection meant permanent silence with no retry path. Now the graph
+      // builds regardless; unlock() resumes it the next time a gesture lands.
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        ctx.resume().catch(() => { /* needs a direct gesture — unlock() handles it */ });
+      }
       this.master = ctx.createGain();
       this.master.gain.value = this.vol.master;
       // gentle limiter
@@ -127,6 +152,9 @@ export class SynthAudio {
       this.started = true;
     } catch {
       this.started = false;
+      // keep this.ctx — the next gesture retries through unlock() → start()
+    } finally {
+      this.building = false;
     }
   }
 

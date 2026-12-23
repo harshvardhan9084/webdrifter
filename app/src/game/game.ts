@@ -90,6 +90,7 @@ export class Game {
   private touchDevice = isTouchDevice();
   private odo = 0;              // session odometer (meters)
   private topKmh = 0;           // session top speed (km/h) — pause menu bragging rights
+  private audioWatch = 0;       // sound self-heal timer (see render loop)
   private roadHint = 0;         // path node hint for cheap nearest-road lookups
   private autoHint = 0;         // autopilot's own path-node hint
   private autoState = makeAutoState();
@@ -209,6 +210,7 @@ export class Game {
         (this.tuning as unknown as Record<string, number | boolean>)[k] = v;
       },
       lapInfo: () => ({ last: this.lap.last, best: this.lap.best }),
+      audioState: () => this.audio.state,
       sessionStats: () => {
         const hh = Math.floor(this.dayTime) % 24;
         const mm = Math.floor((this.dayTime % 1) * 60);
@@ -872,6 +874,15 @@ export class Game {
     const suspImpact = Math.max(0, -this.car.vy);
     this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact);
     this.audio.setHorn(inp.horn && !this.paused);
+    // sound self-heal: some browsers kill or never-start the context outside
+    // gestures (strict autoplay, iOS media interruptions, device swaps). Every
+    // 2s poke it — unlock() bootstraps if never built, resumes if suspended,
+    // and is a cheap no-op when audio is healthy.
+    this.audioWatch -= dt;
+    if (this.audioWatch <= 0) {
+      this.audioWatch = 2;
+      this.audio.unlock();
+    }
 
     // render
     // configure() every frame: the chain only rebuilds when the combination
