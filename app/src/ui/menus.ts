@@ -15,7 +15,10 @@ export interface MenuCallbacks {
   tuning(): Record<string, number | boolean>;
   setTuning(key: string, value: number | boolean): void;
   lapInfo(): { last: number; best: number };
-  sessionStats(): { distKm: number; score: number; bestDrift: number; bestLap: number; clock: string };
+  sessionStats(): {
+    distKm: number; score: number; bestDrift: number; bestLap: number; clock: string;
+    topKmh: number; auto: string;
+  };
 }
 
 // compact inline icons for the pause menu buttons
@@ -85,48 +88,142 @@ export class Menus {
     this.open = true;
     this.root.style.display = 'flex';
     this.panel.style.display = 'flex';
-    // pause menu is the root screen: no BACK button, just a title
-    this.panelHead.classList.add('wd-head-plain');
-    this.panelHead.querySelectorAll('.wd-backbtn').forEach((b) => (b as HTMLElement).style.display = 'none');
-    this.panelTitle.textContent = 'PAUSED';
+    // pause menu is the root screen: the BACK header is replaced by the
+    // in-body brand kicker + big title — hide the header row entirely
+    this.panelHead.style.display = 'none';
     this.panelTabs.style.display = 'none';
     this.panelTabs.innerHTML = '';
     this.panelBody.innerHTML = '';
     const body = this.panelBody;
     const st = this.cb.sessionStats();
 
-    // RESUME — one big confident action
-    const resume = el('button', 'wd-btn wd-accent wd-resume',
+    // brand moment: tiny amber kicker over the big title
+    body.appendChild(el('div', 'wd-kicker', 'WEBDRIFTER'));
+    const titleRow = el('div', 'wd-titlerow');
+    titleRow.appendChild(el('div', 'wd-bigtitle', 'PAUSED'));
+    if (st.auto !== '') {
+      const badge = el('div', 'wd-autobadge', `<i>${MICON.play}</i>AUTO ${st.auto}`);
+      badge.title = 'driver assistance active';
+      titleRow.appendChild(badge);
+    }
+    body.appendChild(titleRow);
+
+    // stylized ribbon of the road around the car — the session's signature
+    const ribbonWrap = el('div', 'wd-ribbon');
+    const rc = document.createElement('canvas');
+    rc.width = 920; rc.height = 168;
+    ribbonWrap.appendChild(rc);
+    body.appendChild(ribbonWrap);
+    this.drawRibbon(rc);
+
+    // RESUME — the hero action, amber gradient, impossible to miss
+    const resume = el('button', 'wd-btn wd-resume-hero',
       `<i>${MICON.play}</i><span>RESUME</span>`);
     resume.addEventListener('click', () => this.cb.onResume());
     body.appendChild(resume);
 
-    // everything else in an even 2-column grid, each with its own icon
-    const grid = el('div', 'wd-grid2');
-    const gbtn = (icon: string, label: string, fn: () => void, cls = '') => {
-      const b = el('button', 'wd-btn wd-gridbtn' + (cls ? ' ' + cls : ''),
-        `<i>${icon}</i><span>${label}</span>`);
+    // action tiles: icon over label, RESTART needs a deliberate double-tap
+    const tiles = el('div', 'wd-tiles');
+    const tile = (icon: string, label: string, fn: () => void) => {
+      const b = el('button', 'wd-btn wd-tilebtn', `<i>${icon}</i><span>${label}</span>`);
       b.addEventListener('click', fn);
-      grid.appendChild(b);
+      tiles.appendChild(b);
       return b;
     };
-    gbtn(MICON.gear, 'SETTINGS', () => this.showSettings());
-    gbtn(MICON.wrench, 'GARAGE', () => this.showGarage());
-    gbtn(MICON.map, 'MAP', () => this.showMap());
-    gbtn(MICON.photo, 'PHOTO', () => { this.close(); this.cb.onPhoto(); });
-    gbtn(MICON.rst, 'RESTART', () => { this.close(); this.cb.onRestart(); }, 'wd-danger');
-    body.appendChild(grid);
+    tile(MICON.gear, 'SETTINGS', () => this.showSettings());
+    tile(MICON.wrench, 'GARAGE', () => this.showGarage());
+    tile(MICON.map, 'MAP', () => this.showMap());
+    tile(MICON.photo, 'PHOTO', () => { this.close(); this.cb.onPhoto(); });
+    // RESTART: first tap arms it, second tap within 2.6s really restarts —
+    // a stray thumb during a 40 km session should not nuke the stats
+    let armed = false;
+    let disarm = 0;
+    const rst = tile(MICON.rst, 'RESTART', () => {
+      if (!armed) {
+        armed = true;
+        rst.classList.add('wd-armed');
+        (rst.querySelector('span') as HTMLElement).textContent = 'SURE? TAP AGAIN';
+        disarm = window.setTimeout(() => {
+          armed = false;
+          rst.classList.remove('wd-armed');
+          (rst.querySelector('span') as HTMLElement).textContent = 'RESTART';
+        }, 2600);
+      } else {
+        clearTimeout(disarm);
+        this.close();
+        this.cb.onRestart();
+      }
+    });
+    rst.classList.add('wd-wide');
+    body.appendChild(tiles);
 
-    // session readout: the trip so far, the money earned, the best moments
+    // session readout: two clean rows of three tiles
+    body.appendChild(el('div', 'wd-sechead', '<span>SESSION</span>'));
     const lapTxt = st.bestLap > 0 ? fmtTime(st.bestLap) : '--';
-    body.appendChild(el('div', 'wd-stats',
-      `<div><b>${st.distKm.toFixed(1)}</b><span>KM DRIVEN</span></div>` +
-      `<div><b>${st.score}</b><span>SCORE</span></div>` +
-      `<div><b>${st.bestDrift}</b><span>TOP DRIFT</span></div>` +
-      `<div><b>${lapTxt}</b><span>BEST LAP</span></div>` +
-      `<div><b>${st.clock}</b><span>IN-GAME</span></div>`));
-    body.appendChild(el('div', 'wd-note',
-      'W/S or GAS/BRAKE to drive · SPACE handbrake · C camera · R reset · H horn · M map · F fullscreen'));
+    const stat = (v: string, l: string) =>
+      `<div><b>${v}</b><span>${l}</span></div>`;
+    const stats = el('div', 'wd-stats');
+    stats.innerHTML =
+      stat(st.distKm.toFixed(1), 'KM DRIVEN') +
+      stat(String(st.score), 'SCORE') +
+      stat(String(st.bestDrift), 'TOP DRIFT') +
+      stat(lapTxt, 'BEST LAP') +
+      stat(String(st.topKmh), 'TOP KM/H') +
+      stat(st.clock, 'IN-GAME');
+    body.appendChild(stats);
+
+    // hints that match the actual input device
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    body.appendChild(el('div', 'wd-note', coarse
+      ? 'Pedals to drive · DRIFT button for handbrake slides · top bar: camera, map, reset, photo, AUTO, fullscreen, pause'
+      : 'W/S gas+brake · A/D steer · SPACE handbrake · C camera · R reset · H horn · M map · F fullscreen · ESC pause'));
+  }
+
+  /** stylized road ribbon: the actual procedural path around the car, drawn
+      once per pause open — charcoal ribbon, amber centerline, player chevron */
+  private drawRibbon(cv: HTMLCanvasElement) {
+    if (!this.segProvider || !this.playerPos) return;
+    const g = cv.getContext('2d')!;
+    const W = cv.width, H = cv.height;
+    const p0 = this.playerPos();
+    const span = 620; // meters across the canvas
+    const sx = (x: number) => (x - p0.x) / span * W + W / 2;
+    const sz = (z: number) => (z - p0.z) / span * H + H / 2;
+    // subtle horizon glow behind the path
+    const glow = g.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, W * 0.6);
+    glow.addColorStop(0, 'rgba(255,179,64,0.10)');
+    glow.addColorStop(1, 'rgba(255,179,64,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, W, H);
+    const segs = this.segProvider();
+    // casing → asphalt → centerline, three strokes over the same polyline
+    const trace = () => {
+      g.beginPath();
+      for (let i = 0; i < segs.length; i += 8) {
+        g.moveTo(sx(segs[i]), sz(segs[i + 2]));
+        g.lineTo(sx(segs[i + 3]), sz(segs[i + 5]));
+      }
+    };
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 13; trace(); g.stroke();
+    g.strokeStyle = 'rgba(38,44,56,0.95)'; g.lineWidth = 9; trace(); g.stroke();
+    g.setLineDash([10, 12]);
+    g.strokeStyle = 'rgba(255,179,64,0.85)'; g.lineWidth = 1.6; trace(); g.stroke();
+    g.setLineDash([]);
+    // the player: glowing chevron, same convention as the map screen
+    const px = sx(p0.x), pz = sz(p0.z);
+    g.fillStyle = '#4dd2ff';
+    g.shadowColor = '#4dd2ff';
+    g.shadowBlur = 14;
+    g.save();
+    g.translate(px, pz);
+    g.rotate(p0.yaw);
+    g.beginPath();
+    g.moveTo(13, 0); g.lineTo(-8, 8); g.lineTo(-4, 0); g.lineTo(-8, -8); g.closePath();
+    g.fill();
+    g.restore();
+    g.shadowBlur = 0;
   }
 
   close() {
@@ -167,6 +264,7 @@ export class Menus {
     this.open = true;
     this.root.style.display = 'flex';
     this.panel.style.display = 'flex';
+    this.panelHead.style.display = 'flex';
     this.panelHead.classList.remove('wd-head-plain');
     (this.panelHead.querySelector('.wd-backbtn') as HTMLElement).style.display = 'flex';
     this.panelTitle.textContent = title;
@@ -525,13 +623,30 @@ function toggleRow(label: string, get: () => boolean, set: (v: boolean) => void,
 const MENU_CSS = `
 .wd-menu-root {
   position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
-  background: rgba(5,8,14,0.72); pointer-events: auto; z-index: 50;
+  background: rgba(4,7,12,0.62);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+  pointer-events: auto; z-index: 50;
 }
 .wd-panel {
-  width: min(560px, 94%); max-height: 90%;
+  width: min(560px, 94%); max-height: 92%;
   display: flex; flex-direction: column; overflow: hidden;
-  background: rgba(12,17,27,0.96); border: 1px solid rgba(255,255,255,0.14);
-  border-radius: 16px; padding: 14px 16px 16px;
+  background: linear-gradient(180deg, rgba(19,26,40,0.97) 0%, rgba(11,15,24,0.97) 100%);
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 18px; padding: 14px 16px 16px;
+  box-shadow: 0 24px 70px rgba(0,0,0,0.55), 0 2px 10px rgba(0,0,0,0.35);
+  position: relative;
+  animation: wd-pop 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+/* amber hairline across the panel top — the signature accent */
+.wd-panel::before {
+  content: ''; position: absolute; top: 0; left: 18%; right: 18%; height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(255,179,64,0.85), transparent);
+  border-radius: 2px; pointer-events: none;
+}
+@keyframes wd-pop {
+  from { opacity: 0; transform: translateY(16px) scale(0.96); }
+  to { opacity: 1; transform: none; }
 }
 /* persistent header — BACK + title never scroll away */
 .wd-panelhead {
@@ -565,28 +680,79 @@ const MENU_CSS = `
   background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
   color: #dfe6f0; font-size: 14px; font-weight: 700; letter-spacing: .12em;
   border-radius: 12px; cursor: pointer; text-align: left;
+  transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
 }
-/* pause menu: icon + label rows */
-.wd-resume {
+.wd-btn:active { transform: scale(0.975); }
+/* pause menu: brand kicker, big title, ribbon, hero, tiles */
+.wd-kicker {
+  font-size: 9px; font-weight: 800; letter-spacing: .42em; color: rgba(255,179,64,0.85);
+  text-align: center; margin: 2px 0 6px;
+}
+.wd-titlerow { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 10px; }
+.wd-bigtitle {
+  font-size: 26px; font-weight: 900; letter-spacing: .34em; color: #fff;
+  text-indent: .34em; /* balance the tracking so it optically centers */
+}
+.wd-autobadge {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 9.5px; font-weight: 800; letter-spacing: .14em; color: #4dd2ff;
+  background: rgba(77,210,255,0.12); border: 1px solid rgba(77,210,255,0.4);
+  border-radius: 999px; padding: 4px 10px;
+}
+.wd-ribbon {
+  border-radius: 14px; overflow: hidden; border: 1px solid rgba(255,255,255,0.12);
+  background: radial-gradient(120% 140% at 50% 50%, rgba(30,40,60,0.6), rgba(10,14,22,0.8));
+  margin-bottom: 10px;
+}
+.wd-ribbon canvas { width: 100%; height: auto; display: block; }
+.wd-resume-hero {
   display: flex; align-items: center; justify-content: center; gap: 10px;
-  font-size: 16px; letter-spacing: .22em; padding: 14px 16px;
+  font-size: 16px; font-weight: 900; letter-spacing: .24em; text-indent: .12em;
+  padding: 15px 16px; color: #241503;
+  background: linear-gradient(135deg, #ffcf70 0%, #ffb340 45%, #ff9430 100%);
+  border-color: rgba(255,196,96,0.9);
+  box-shadow: 0 6px 22px rgba(255,164,48,0.35), inset 0 1px 0 rgba(255,255,255,0.45);
 }
-.wd-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 2px; }
-.wd-gridbtn {
-  display: flex; align-items: center; gap: 9px;
-  margin: 0; padding: 11px 13px; font-size: 12.5px; letter-spacing: .1em;
+.wd-resume-hero:active { box-shadow: 0 3px 12px rgba(255,164,48,0.3), inset 0 1px 0 rgba(255,255,255,0.3); }
+.wd-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 2px; }
+.wd-tilebtn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
+  margin: 0; padding: 13px 8px 11px; font-size: 11px; letter-spacing: .16em; text-indent: .16em;
 }
-.wd-gridbtn i, .wd-resume i { display: flex; flex: 0 0 auto; }
-.wd-gridbtn.wd-danger { justify-content: center; }
+.wd-tilebtn i {
+  display: flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 10px;
+  background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12);
+  color: #dfe6f0;
+}
+.wd-tilebtn:active i { background: rgba(255,179,64,0.22); color: #ffb340; border-color: rgba(255,179,64,0.5); }
+.wd-tilebtn.wd-wide { grid-column: 1 / -1; }
+.wd-tilebtn.wd-armed {
+  background: rgba(255,59,60,0.22); border-color: rgba(255,59,60,0.7); color: #ff7b7b;
+  animation: wd-pulse 0.9s ease-in-out infinite;
+}
+.wd-tilebtn.wd-armed i { background: rgba(255,59,60,0.2); border-color: rgba(255,59,60,0.6); color: #ff7b7b; }
+@keyframes wd-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255,59,60,0.35); }
+  50% { box-shadow: 0 0 0 7px rgba(255,59,60,0); }
+}
+.wd-sechead {
+  display: flex; align-items: center; gap: 10px; margin: 14px 0 8px;
+  font-size: 8.5px; font-weight: 800; letter-spacing: .34em; color: rgba(255,255,255,0.4);
+}
+.wd-sechead span { flex: 0 0 auto; }
+.wd-sechead::before, .wd-sechead::after {
+  content: ''; flex: 1; height: 1px; background: rgba(255,255,255,0.12);
+}
 .wd-stats {
-  display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px;
 }
 .wd-stats > div {
-  flex: 1; min-width: 74px; text-align: center;
+  text-align: center;
   background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
   border-radius: 10px; padding: 8px 4px 6px;
 }
-.wd-stats b { display: block; font-size: 15px; color: #ffb340; letter-spacing: .04em; }
+.wd-stats b { display: block; font-size: 15px; color: #ffb340; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
 .wd-stats span { display: block; font-size: 8.5px; color: rgba(255,255,255,0.55); letter-spacing: .14em; margin-top: 3px; }
 .wd-accent { background: rgba(255,179,64,0.18); border-color: rgba(255,179,64,0.5); color: #ffb340; }
 .wd-danger { background: rgba(255,59,60,0.14); border-color: rgba(255,59,60,0.45); color: #ff6b6b; text-align: center; }
@@ -629,13 +795,20 @@ const MENU_CSS = `
 .wd-bindrow.wd-listening { border-color: rgba(255,179,64,0.6); }
 
 /* compact rotated/landscape phones: denser menus */
-body.wd-small .wd-panel { padding: 12px; border-radius: 13px; }
+body.wd-small .wd-panel { padding: 12px; border-radius: 14px; }
 body.wd-small .wd-title { font-size: 16px; margin-bottom: 8px; }
 body.wd-small .wd-btn { padding: 10px 13px; margin: 6px 0; font-size: 12.5px; }
-body.wd-small .wd-resume { font-size: 14px; padding: 12px 13px; }
-body.wd-small .wd-gridbtn { padding: 9px 10px; font-size: 11px; gap: 7px; }
+body.wd-small .wd-bigtitle { font-size: 21px; }
+body.wd-small .wd-kicker { font-size: 8px; margin-bottom: 4px; }
+body.wd-small .wd-titlerow { margin-bottom: 8px; }
+body.wd-small .wd-resume-hero { font-size: 14px; padding: 12px 13px; }
+body.wd-small .wd-ribbon { border-radius: 11px; margin-bottom: 8px; }
+body.wd-small .wd-tiles { gap: 6px; margin: 8px 0 0; }
+body.wd-small .wd-tilebtn { padding: 10px 6px 9px; font-size: 10px; gap: 5px; }
+body.wd-small .wd-tilebtn i { width: 30px; height: 30px; border-radius: 9px; }
+body.wd-small .wd-sechead { margin: 10px 0 6px; }
 body.wd-small .wd-stats b { font-size: 13px; }
-body.wd-small .wd-stats > div { min-width: 62px; padding: 6px 3px 5px; }
+body.wd-small .wd-stats > div { padding: 6px 3px 5px; }
 body.wd-small .wd-label { min-width: 86px; font-size: 10px; }
 body.wd-small .wd-note { font-size: 10px; }
 body.wd-small .wd-tabbtn { padding: 7px 4px; font-size: 10px; }

@@ -89,6 +89,7 @@ export class Game {
   private dayTime: number;
   private touchDevice = isTouchDevice();
   private odo = 0;              // session odometer (meters)
+  private topKmh = 0;           // session top speed (km/h) — pause menu bragging rights
   private roadHint = 0;         // path node hint for cheap nearest-road lookups
   private autoHint = 0;         // autopilot's own path-node hint
   private autoState = makeAutoState();
@@ -217,6 +218,8 @@ export class Game {
           bestDrift: Math.round(this.scoring.best),
           bestLap: this.lap.best,
           clock: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+          topKmh: Math.round(this.topKmh),
+          auto: this.lastAutoMode,
         };
       },
     };
@@ -707,6 +710,8 @@ export class Game {
     }
     stepCar(this.car, ci, dt, (x, z, out) => this.world.ground(x, z, out), this.tuning);
     this.odo += Math.hypot(this.car.vx, this.car.vz) * dt;
+    const kmh = Math.hypot(this.car.vx, this.car.vz) * 3.6;
+    if (kmh > this.topKmh) this.topKmh = kmh;
     if (prevGear !== this.car.gear) this.audio.shiftBlip();
     for (let i = 0; i < 4; i++) this.wheelSpin[i] += this.car.wheels[i].omega * dt;
 
