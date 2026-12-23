@@ -55,7 +55,9 @@ export class Particles {
         void main() {
           vAlpha = palpha;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = psize * (240.0 / -mv.z);
+          // was 240: at the tighter chase distance a grown sprite covered the
+          // whole road behind the car as a white flare
+          gl_PointSize = min(psize * (170.0 / -mv.z), 96.0);
           gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: `

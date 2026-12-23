@@ -794,14 +794,14 @@ export class Game {
     }
     // smoke/dust from rear wheels
     this.smokeAcc += dt;
-    if (slipStrong > 0.25 && this.car.speed > 4 && this.smokeAcc > 0.016) {
+    if (slipStrong > 0.3 && this.car.speed > 4 && this.smokeAcc > 0.016) {
       this.smokeAcc = 0;
       for (const wi of [2, 3]) {
         const w = this.car.wheels[wi];
         if (w.surf >= 2) {
-          if (this.car.speed > 6) this.particles.spawn(w.x, w.gh + 0.3, w.z, -this.car.vx, -this.car.vz, 2.4, 0.9, 4.5);
+          if (this.car.speed > 6) this.particles.spawn(w.x, w.gh + 0.3, w.z, -this.car.vx, -this.car.vz, 2.2, 0.9, 3.4);
         } else {
-          this.particles.spawn(w.x, w.gh + 0.25, w.z, this.car.vx * 0.1, this.car.vz * 0.1, 1.6, 0.75, 3.2);
+          this.particles.spawn(w.x, w.gh + 0.25, w.z, this.car.vx * 0.1, this.car.vz * 0.1, 1.5, 0.75, 2.6);
         }
       }
     }
