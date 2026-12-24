@@ -282,10 +282,11 @@ export class Props {
         const z = cz * 128 + rnd() * 128;
         this.world.ground(x, z, this.gs);
         if (this.gs.surf !== SURF_GRASS) continue;
-        // keep trunks off the roadside sight-line: nothing solid within 9 m of
-        // the center line (the shoulder is dirt anyway, this catches the fringe)
+        // keep trunks off the roadside sight-line: nothing solid within 11 m of
+        // the center line (the road widened to 10.8 m; the shoulder is dirt
+        // anyway, this catches the fringe)
         const rd = this.gs.roadDist ?? 99;
-        if (rd < 9) continue;
+        if (rd < 11) continue;
         // roadside framing band (10..26 m): trees there frame the corridor —
         // outside groves they're rare, on the corridor they're the scenery
         const frameBand = rd > 10 && rd < 26;
@@ -341,7 +342,7 @@ export class Props {
           const z = cz * 128 + rnd() * 128;
           this.world.ground(x, z, this.gs);
           if (this.gs.surf !== SURF_GRASS) continue;
-          if ((this.gs.roadDist ?? 99) < 7.5) continue;
+          if ((this.gs.roadDist ?? 99) < 9) continue;
           if (bi2 >= this.bushes.instanceMatrix.count) break;
           const s = 0.55 + rnd() * 0.9;
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
@@ -358,7 +359,7 @@ export class Props {
           const z = cz * 128 + rnd() * 128;
           this.world.ground(x, z, this.gs);
           if (this.gs.surf !== SURF_GRASS) continue;
-          if ((this.gs.roadDist ?? 99) < 5.5) continue;
+          if ((this.gs.roadDist ?? 99) < 7.5) continue;
           if (tfi >= this.tufts.instanceMatrix.count) break;
           // tufts need BODY to read from a 2 m chase camera: 0.9..2.4 scale
           const s = 1.1 + rnd() * 1.5;

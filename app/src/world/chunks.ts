@@ -65,8 +65,14 @@ export class ChunkManager {
 
   private key(cx: number, cz: number) { return cx + ',' + cz; }
 
-  /** Choose segments-per-chunk for a distance ring. */
+  /** Choose segments-per-chunk for a distance ring. The NEAR ring always runs
+      at least 44 segs regardless of the LOD dial: the wheels sample the
+      analytic ground while the eye sees the mesh, and a coarse near grid is
+      exactly where the car visibly sinks between grid vertices. 128/44 ≈
+      2.9 m cells keep the analytic-vs-mesh gap small for ~9 extra chunk
+      builds — cheap next to what it fixes. */
   private segsFor(dist: number, lod: 0 | 1 | 2): number {
+    if (dist < 150) return Math.max(TERRAIN_SEG[lod], 44);
     if (dist > 620) return Math.max(8, TERRAIN_SEG[lod] >> 1); // far ring follows the LOD dial too
     return TERRAIN_SEG[lod];
   }

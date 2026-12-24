@@ -22,6 +22,7 @@ export class SynthAudio {
   private building = false;
   private vol = { master: 0.8, engine: 0.7, tires: 0.8, wind: 0.6 };
   private thumpTimer = 0;
+  private stillT = 0;   // seconds parked with zero throttle — drives the fade to silence
   private hornNodes: { o1: OscillatorNode; o2: OscillatorNode; g: GainNode } | null = null;
   private hornOn = false;
 
@@ -107,7 +108,8 @@ export class SynthAudio {
       this.engineFilter = ctx.createBiquadFilter();
       this.engineFilter.type = 'lowpass';
       this.engineFilter.frequency.value = 900;
-      this.engineFilter.Q.value = 1.2;
+      this.engineFilter.Q.value = 0.7;   // was 1.2 — a resonant filter edge is
+                                         // exactly the 'clinch your ear' whine
       this.engineGain.connect(this.engineFilter);
       this.engineFilter.connect(this.master);
 
@@ -120,8 +122,11 @@ export class SynthAudio {
       this.osc4 = ctx.createOscillator(); // 3rd harmonic (square) — 55Hz fundamentals
       this.osc4.type = 'square';          // are inaudible on phone speakers
       const g2 = ctx.createGain(); g2.gain.value = 0.45;
-      const g3 = ctx.createGain(); g3.gain.value = 0.16;
-      const g4 = ctx.createGain(); g4.gain.value = 0.35;
+      const g3 = ctx.createGain(); g3.gain.value = 0.10;  // was 0.16 — the octave
+                                                          // saw layer is the rasp under load
+      const g4 = ctx.createGain(); g4.gain.value = 0.18;  // was 0.35 — the 3rd
+      // harmonic square is the piercing top edge; halving it keeps the tone
+      // present on small speakers without the needle
       this.osc1.connect(this.engineGain);
       this.osc2.connect(g2); g2.connect(this.engineGain);
       this.osc3.connect(g3); g3.connect(this.engineGain);
@@ -205,24 +210,36 @@ export class SynthAudio {
     ramp(this.osc2.frequency, f * 0.502, 0.03);
     ramp(this.osc3.frequency, f * 2.0, 0.03);
     ramp(this.osc4.frequency, f * 3.02, 0.03);
+    // parked + no throttle = the engine fades out entirely ~2 s after you
+    // stop. A real idle murmur forever is exactly the 'audio plays forever'
+    // complaint; silence when still, instant return on throttle.
+    const still = speed < 0.6 && load < 0.04;
+    this.stillT = still ? this.stillT + dt : 0;
+    const p = Math.min(1, Math.max(0, (this.stillT - 1.2) / 1.2));
+    const parkFade = 1 - p * p * (3 - 2 * p);
     // firing pulse at half crank freq; deeper with load — mechanical, not creepy
     ramp(this.modOsc.frequency, Math.max(8, f * 0.5), 0.03);
-    ramp(this.modDepth.gain, 0.06 + load * 0.13, 0.05);
-    // idle was a 0.15 drone forever — a real idle is a murmur
-    const eVol = (0.115 + 0.5 * load * rpmNorm * 1.25) * this.vol.engine;
-    ramp(this.engineGain.gain, Math.min(0.55, eVol));
-    ramp(this.engineFilter.frequency, 700 + rpmNorm * 2600 + load * 1000);
-    ramp(this.engineNoiseGain.gain, 0.008 + load * 0.02);   // hiss dialed way back
+    ramp(this.modDepth.gain, (0.04 + load * 0.08) * parkFade, 0.05);
+    // idle was a 0.15 drone forever — a real idle is a murmur; overall level
+    // down ~25%: the saw stack pushed into a bright filter read as a buzzsaw
+    const eVol = (0.09 + 0.42 * load * rpmNorm * 1.25) * this.vol.engine * parkFade;
+    ramp(this.engineGain.gain, Math.min(0.42, eVol));
+    // filter ceiling down: 700+2600*rpm opened to ~4.3 kHz at redline — all
+    // the harsh harmonics at once. 620+1500*rpm keeps the tone, drops the needle.
+    ramp(this.engineFilter.frequency, 620 + rpmNorm * 1500 + load * 700);
+    ramp(this.engineNoiseGain.gain, (0.006 + load * 0.016) * parkFade);
 
-    // tires: squeal only on real slip (small flex is silent), warmer band
+    // tires: squeal only on real slip (small flex is silent), warmer band.
+    // Q down 2.8→1.7 and a lower band center: a high-Q 1.5 kHz whistle is a
+    // dental drill, not a tire
     const squeal = Math.max(0, tireSlip - 0.09) * (offRoad ? 0.22 : 1);
-    ramp(this.tireGain.gain, Math.min(0.4, squeal * 0.34) * this.vol.tires, 0.06);
-    ramp(this.tireFilter.frequency, offRoad ? 420 : 880 + squeal * 620 + speed * 3, 0.08);
+    ramp(this.tireGain.gain, Math.min(0.4, squeal * 0.26) * this.vol.tires, 0.06);
+    ramp(this.tireFilter.frequency, offRoad ? 420 : 780 + squeal * 500 + speed * 2, 0.08);
 
     // wind: air rush, not a haunted flute
     const w = Math.min(1, (speed / 55) ** 2);
-    ramp(this.windGain.gain, w * 0.3 * this.vol.wind, 0.12);
-    ramp(this.windFilter.frequency, 260 + speed * 18, 0.12);
+    ramp(this.windGain.gain, w * 0.24 * this.vol.wind, 0.12);
+    ramp(this.windFilter.frequency, 240 + speed * 13, 0.12);
 
     // suspension thump on hard landings
     this.thumpTimer -= dt;
@@ -280,8 +297,8 @@ export class SynthAudio {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = 'triangle';
-    o.frequency.value = 1150;
-    g.gain.value = 0.085;
+    o.frequency.value = 980;
+    g.gain.value = 0.07;
     g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
     o.connect(g); g.connect(this.master);
     o.start(); o.stop(ctx.currentTime + 0.08);

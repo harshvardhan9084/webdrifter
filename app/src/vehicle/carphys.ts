@@ -266,8 +266,11 @@ export function stepCar(
     // off-road micro-relief: deterministic bumps the suspension, camera and
     // audio all react to — grass/dirt should RUMBLE, not read as smooth silk.
     // Parked cars don't shake: amplitude scales with speed. 1.8 m wavelength.
+    // 0.025 amplitude: the terrain MESH can't show sub-grid bumps, so any
+    // taller fake relief opens a visible gap between the wheel and the ground
+    // it drives on (the "car sinks into the terrain" report).
     if (_g.surf >= 2) {
-      const amp = 0.06 * clamp(car.speed * 0.09, 0, 1);
+      const amp = 0.025 * clamp(car.speed * 0.09, 0, 1);
       w.gh += (hash2(Math.floor(px * 0.55), Math.floor(pz * 0.55), 97) - 0.5) * 2 * amp;
     }
     ghHeights[i] = w.gh;

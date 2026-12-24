@@ -103,7 +103,12 @@ export class PostFX {
       this.fxaa.material.uniforms['resolution'].value.set(1 / pw, 1 / ph);
     }
     if (this.vg) this.vg.uniforms.aspect.value = w / h;
-    if (this.bloom) this.bloom.setSize(pw, ph);
+    if (this.bloom) {
+      // bloom is a GLOW — half resolution is indistinguishable at gameplay
+      // distance and cuts its 5-mip blur chain to a quarter of the cost
+      // (the biggest single GPU saving in the medium preset)
+      this.bloom.setSize(Math.max(160, pw >> 1), Math.max(160, ph >> 1));
+    }
   }
 
   render(dt: number) {

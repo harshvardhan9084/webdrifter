@@ -487,10 +487,45 @@ export class Game {
   private lastRatio = 0;
   private lastVw = 0;
   private lastVh = 0;
+
+  private _gq = { h: 0, surf: 0 };
+  private _gc = [0, 0, 0, 0];
+  /** Physics rides the RENDERED surface. The wheels used to point-sample the
+      raw analytic field while the eye saw triangulated chunk meshes — on
+      embankment toes and terrace risers the two disagreed by up to ~1 m,
+      which is exactly the "vehicle sinks into the terrain" report. Now every
+      wheel query interpolates the SAME 44-segs-per-128m grid the near chunk
+      ring meshes at — with the mesher's exact diagonal split, so wheel height
+      equals the drawn triangle height to the last float. */
+  private groundPhys(x: number, z: number, out: { h: number; surf: number }): void {
+    this.world.ground(x, z, out);
+    const cell = 128 / 44;
+    const gx = Math.floor(x / cell) * cell;
+    const gz = Math.floor(z / cell) * cell;
+    const tx = (x - gx) / cell;
+    const tz = (z - gz) / cell;
+    const g = this._gq;
+    const c = this._gc;
+    this.world.ground(gx, gz, g); c[0] = g.h;          // a (i, j)
+    this.world.ground(gx + cell, gz, g); c[1] = g.h;   // b (i+1, j)
+    this.world.ground(gx, gz + cell, g); c[2] = g.h;   // c (i, j+1)
+    this.world.ground(gx + cell, gz + cell, g); c[3] = g.h; // d (i+1, j+1)
+    // mesher indices: (a,c,b) + (b,c,d) — split diagonal b→c
+    out.h = tx + tz <= 1
+      ? c[0] + (c[2] - c[0]) * tz + (c[1] - c[0]) * tx
+      : c[3] + (c[2] - c[3]) * (1 - tx) + (c[1] - c[3]) * (1 - tz);
+  }
+
   private applyPixelRatio() {
     const s = this.settings.data;
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    const ratio = dpr * s.renderScale * this.govScale;
+    // pixel-budget cap: full-retina (dpr 2) × renderScale 1 multiplied by a
+    // full-screen bloom + FXAA chain is what made the NORMAL presets crawl
+    // on phones and integrated GPUs ("the very 'off' settings make it
+    // smooth"). Stylized tiers render at ≤1.3× CSS pixels — visually near
+    // free at gameplay distance; the realistic tier (materials 2) keeps 2×.
+    const cap = s.materials >= 2 ? 2.0 : 1.3;
+    const ratio = Math.min(dpr * s.renderScale * this.govScale, cap);
     const w = orient.vw, h = orient.vh;
     // resizing the drawing buffer reallocates it and shows a 1-frame black
     // flash; the thermal governor used to oscillate ±2-4% around its FPS
@@ -763,7 +798,7 @@ export class Game {
       ci.handbrake = false;
       ci.clutchKick = false;
     }
-    stepCar(this.car, ci, dt, (x, z, out) => this.world.ground(x, z, out), this.tuning);
+    stepCar(this.car, ci, dt, (x, z, out) => this.groundPhys(x, z, out), this.tuning);
     this.collideWorld();
     this.odo += Math.hypot(this.car.vx, this.car.vz) * dt;
     const kmh = Math.hypot(this.car.vx, this.car.vz) * 3.6;
@@ -889,7 +924,10 @@ export class Game {
     // grow the ENDLESS ROAD ahead of the car before anything samples it:
     // terrain chunks, lane paint, the minimap and the mesh worker all read
     // from the same segment store, so it must extend first.
-    const viewDist = s.fogDistance + 120;
+    // Stream 8% inside the fog radius (+80 m headroom instead of +120): the
+    // old margin drew terrain the fog had already fully swallowed — hundreds
+    // of wasted chunk draws at the presets users actually run.
+    const viewDist = s.fogDistance * 0.92 + 80;
     const near = this.world.path.nearest(this.car.x, this.car.z, this.roadHint);
     this.roadHint = near.i;
     const needS = near.s + (viewDist + 140) * 1.75 + 300;
