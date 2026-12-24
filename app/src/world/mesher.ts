@@ -100,7 +100,8 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
     }
   }
 
-  // skirt: duplicate perimeter verts lowered by 6, stitch down
+  // skirt: duplicate perimeter verts lowered by 6, stitch down (0.72: pure
+  // 0.5 painted black cliff walls wherever a LOD seam met an embankment)
   const skirtBase = n * n;
   const sk = 6;
   let sv = skirtBase;
@@ -110,9 +111,9 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
     positions[sv * 3] = positions[src];
     positions[sv * 3 + 1] = positions[src + 1] - sk;
     positions[sv * 3 + 2] = positions[src + 2];
-    colors[sv * 3] = colors[src] * 0.5;
-    colors[sv * 3 + 1] = colors[src + 1] * 0.5;
-    colors[sv * 3 + 2] = colors[src + 2] * 0.5;
+    colors[sv * 3] = colors[src] * 0.72;
+    colors[sv * 3 + 1] = colors[src + 1] * 0.72;
+    colors[sv * 3 + 2] = colors[src + 2] * 0.72;
     const gsrc = j * n + i;
     surfs[sv] = surfs[gsrc];
     rocks[sv] = rocks[gsrc];

@@ -47,11 +47,13 @@ const DETAIL_GLSL = /* glsl */ `
   vec2 tp = vWPos.xz;
   float camD = distance(vWPos, cameraPosition);
   float hf = 1.0 - clamp(camD / 170.0, 0.0, 1.0);   // high-freq detail fades out by ~170 m
+  // mid-freq detail also fades (240..540 m) — unfaded it shimmers on far hills
+  float mf = 1.0 - clamp((camD - 240.0) / 300.0, 0.0, 1.0);
   float lum = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
   float snowM = smoothstep(0.5, 0.72, lum);          // snow stays clean and smooth
   // macro variation — broad value shifts so flats never read as flat plastic
   float macro = tdFbm(tp * 0.011, 2);
-  diffuseColor.rgb *= 0.88 + 0.16 * macro;
+  diffuseColor.rgb *= 0.86 + 0.20 * macro;
   float n1 = 0.0; float n2 = 0.0;
   if (vSurf < 0.5) {            // asphalt road: aggregate + mottling
     n1 = tdNoise(tp * 1.7);
@@ -61,14 +63,25 @@ const DETAIL_GLSL = /* glsl */ `
     n1 = tdFbm(tp * 0.33, TD_OCT - 1);
     n2 = tdNoise(tp * 5.0) * hf;
     diffuseColor.rgb *= 0.9 + 0.15 * n1 + 0.08 * (n2 - 0.5);
-  } else if (vSurf < 2.5) {     // dirt / gravel: pebble mottling
-    n1 = tdFbm(tp * 0.8, TD_OCT - 1);
+  } else if (vSurf < 2.5) {     // dirt / gravel / mountain ground: pebble mottling
+    n1 = mix(0.5, tdFbm(tp * 0.8, TD_OCT - 1), mf);
     n2 = tdNoise(tp * 3.2) * hf;
     diffuseColor.rgb *= 0.86 + 0.2 * n1 + 0.12 * (n2 - 0.5);
-  } else {                      // grass: clumpy grain
-    n1 = tdFbm(tp * 0.55, TD_OCT - 1);
+    // large rock-face banding on steep mountain ground (not road shoulders)
+    float band = tdFbm(tp * vec2(0.16, 0.55), 2);
+    diffuseColor.rgb *= 1.0 - 0.12 * band * vRock;
+  } else {                      // grass: clumpy grain + hue wobble + blade flecks
+    n1 = mix(0.5, tdFbm(tp * 0.55, TD_OCT - 1), mf);
     n2 = tdNoise(tp * 2.6) * hf;
     diffuseColor.rgb *= 0.84 + 0.22 * n1 + 0.13 * (n2 - 0.5);
+    // hue wobble — warm yellow-green vs cool green patches, breaks the
+    // single-hue felt look without fighting the vertex-level biome colors
+    float hue = tdFbm(tp * 0.023, 2);
+    diffuseColor.rgb *= mix(vec3(1.05, 1.0, 0.84), vec3(0.93, 1.0, 1.08), hue);
+    // near-camera blade flecks: bright tips / dark gaps, gone by ~170 m
+    float fl = tdNoise(tp * 7.0);
+    diffuseColor.rgb *= 1.0 + smoothstep(0.72, 0.92, fl) * hf * 0.20;
+    diffuseColor.rgb *= 1.0 - (1.0 - smoothstep(0.18, 0.5, fl)) * hf * 0.12;
   }
   // rock striation, weighted by the slope/altitude blend (not on snow)
   float rockD = tdFbm(tp * vec2(0.9, 1.7), TD_OCT - 1);

@@ -82,6 +82,7 @@ export class Game {
   private smokeAcc = 0;
   private worldStreamAcc = 0;
   private lastChunkKeys = '';
+  private propsTimer = 0;
   private govScale = 1;
   private govTimer = 0;
   private fpsAvg = 60;
@@ -905,10 +906,15 @@ export class Game {
     this.chunks.update(this.car.x, this.car.z, viewDist, s.terrainLod);
     // lane paint follows the live chunk set (one overlay built per frame max)
     this.markings.update(this.chunks.keys());
-    // props rebuild when the chunk set changed
+    // props rebuild when the chunk set changed — THROTTLED: during streaming
+    // the set changes on every chunk install, and a rebuild costs ~7k ground
+    // queries (trees + near-field tufts/bushes). 0.35s cadence keeps the
+    // placement fresh without hitching every install.
     const keyStr = `${Math.floor(this.car.x / 128)},${Math.floor(this.car.z / 128)}|${this.chunks.chunksLive}`;
-    if (keyStr !== this.lastChunkKeys) {
+    this.propsTimer -= dt;
+    if (keyStr !== this.lastChunkKeys && this.propsTimer <= 0) {
       this.lastChunkKeys = keyStr;
+      this.propsTimer = 0.35;
       this.props.rebuildAround(this.car.x, this.car.z, this.chunks.keys());
     }
 

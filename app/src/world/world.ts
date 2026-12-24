@@ -36,19 +36,34 @@ export interface GroundSample {
 
 /** Base terrain height (roads/zones NOT applied). INFINITE — the old world
     had a 12x12 km fence with edge mountains; mountains now come from a
-    continental mask noise so ranges appear everywhere, forever. */
+    continental mask noise so ranges appear everywhere, forever.
+
+    Extra care pass: domain warping breaks the fbm-blob symmetry (raw fbm
+    hills all lean the same way and read as melted plastic at the macro
+    scale), and gentle valley flattening gives plains actual FLOORS instead
+    of endless half-pipes. */
 export function makeTerrain(seed = 77): (x: number, z: number) => number {
   const n = new Noise2D(seed);
   const n2 = new Noise2D(seed + 500);
   const n3 = new Noise2D(seed + 900);
   return (x: number, z: number): number => {
-    const hills = n.fbm(x * 0.00085, z * 0.00085, 4, 2.1, 0.5) * 22;
-    const broad = n3.fbm(x * 0.00026, z * 0.00026, 3, 2, 0.5) * 30;
-    const detail = n2.fbm(x * 0.006, z * 0.006, 2, 2, 0.5) * 1.7;
+    // domain warp: offsets the hill/broad/ridge sample coords by two slow
+    // noise fields (~55 m reach) — ridges bend, hills lean, basins skew
+    const wx = n.fbm(x * 0.0011 + 3.7, z * 0.0011 - 1.2, 2, 2, 0.5) * 55;
+    const wz = n2.fbm(x * 0.0011 - 8.1, z * 0.0011 + 4.4, 2, 2, 0.5) * 55;
+    const xs = x + wx, zs = z + wz;
+    const hills = n.fbm(xs * 0.00085, zs * 0.00085, 4, 2.1, 0.5) * 22;
+    const broad = n3.fbm(xs * 0.00026, zs * 0.00026, 3, 2, 0.5) * 30;
+    const detail = n2.fbm(xs * 0.006, zs * 0.006, 2, 2, 0.5) * 1.7;
     // mountain RANGES: ridges gated by a low-frequency continental mask
     const mask = smoothstep(0.12, 0.62, n3.fbm(x * 0.00013, z * 0.00013, 2, 2, 0.5) * 0.5 + 0.5);
-    const ridge = n2.ridged(x * 0.00072, z * 0.00072, 4) * 92 * mask;
-    return hills + broad + detail + ridge;
+    const ridge = n2.ridged(xs * 0.00072, zs * 0.00072, 4) * 92 * mask;
+    let h = hills + broad + detail + ridge;
+    // valley floors: pull low ground toward 0 so plains read as plains —
+    // the raw sum never settles and every basin looks like a half-pipe
+    const vf = 1 - smoothstep(4, 16, h);
+    h -= h * vf * 0.35;
+    return h;
   };
 }
 
@@ -144,8 +159,20 @@ export function snowBlend(h: number): number {
   return smoothstep(105, 135, h);
 }
 
+/** grass moisture 0..1 (lush ↔ dry) — the single source the vertex colors
+    AND the vegetation placement tints both read, so tufts and trees sit in
+    the same biome the ground paints. */
+export function grassLush(x: number, z: number): number {
+  const bio = bioNoise.fbm(x * 0.0031, z * 0.0031, 2, 2, 0.5);
+  const bio2 = bioNoise2.fbm(x * 0.011, z * 0.011, 2, 2, 0.5);
+  return clamp(0.55 + bio * 0.5 + bio2 * 0.16, 0, 1);
+}
+
 export function colorFor(x: number, z: number, h: number, slope: number, gs: GroundSample, out: { r: number; g: number; b: number }): void {
-  const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.1 - 0.05;
+  // fine per-vertex grain — deliberately LOW amplitude: the terrain shader
+  // adds per-pixel detail on top, and coarse vertex speckle aliases into
+  // stripes at distance (the old ±0.05 wash read as contour bands on hills)
+  const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.055 - 0.0275;
   if (gs.surf === SURF_ROAD) {
     // WARM charcoal asphalt — deliberately not slowroads' cool grey/white.
     // patch noise + darker wheel-track wear bands at +-1.55m
@@ -170,6 +197,27 @@ export function colorFor(x: number, z: number, h: number, slope: number, gs: Gro
     const rw = gs.roadW ?? 0;
     // smooth ~11m mottling instead of hash blocks — blocky dirt read as stains
     const dry = patchNoise.fbm(x * 0.09, z * 0.09, 2, 2, 0.5) * 0.5 + 0.5;
+    // far from road/lot this surf is MOUNTAIN GROUND (physics keeps the
+    // dirt µ there) — paint it as grass-to-rock hillside, never flat mud:
+    // the old unconditional tan turned every highland into a mud planet
+    const nearCivil = rw > 0.02 || (gs.lotW ?? 0) > 0.02 || (gs.roadDist ?? 99) < 12;
+    if (!nearCivil) {
+      const rk = rockBlend(h, slope);
+      const lush = grassLush(x, z);
+      // dry-mountain grass base (golden, not brown), then rock by slope/alt
+      let r = lerp(0.345, 0.27, lush);
+      let g = lerp(0.372, 0.415, lush);
+      let b = lerp(0.168, 0.155, lush);
+      const dryP = patchNoise.fbm(x * 0.021, z * 0.021, 2, 2, 0.5);
+      const patch = smoothstep(0.05, 0.55, dryP) * 0.4;
+      r = lerp(r, 0.40, patch); g = lerp(g, 0.382, patch); b = lerp(b, 0.208, patch);
+      r = lerp(r, 0.42 + v, rk); g = lerp(g, 0.405 + v, rk); b = lerp(b, 0.375 + v * 0.6, rk);
+      const snow = snowBlend(h);
+      out.r = srgbToLinear(clamp(lerp(r, 0.92, snow), 0, 1));
+      out.g = srgbToLinear(clamp(lerp(g, 0.94, snow), 0, 1));
+      out.b = srgbToLinear(clamp(lerp(b, 0.97, snow), 0, 1));
+      return;
+    }
     if (rw > 0.02) {
       // gravel shoulder: blends from warm asphalt edge to earthy tan
       const t = clamp((rw - 0.02) * 2.2, 0, 1);
@@ -184,24 +232,34 @@ export function colorFor(x: number, z: number, h: number, slope: number, gs: Gro
     out.b = srgbToLinear(clamp(0.225 + v * 0.5, 0, 1));
     return;
   }
-  // grass: biome moisture banding (lush <-> dry over ~320m) + SMOOTH fbm dry
-  // patches + fine per-vertex grain. The lush/dry extremes sit closer than the
-  // old palette: wide gaps painted neon-vs-straw zones with hard edges.
-  const bio = bioNoise.fbm(x * 0.0031, z * 0.0031, 2, 2, 0.5);
-  const bio2 = bioNoise2.fbm(x * 0.011, z * 0.011, 2, 2, 0.5);
-  const lush = clamp(0.55 + bio * 0.5 + bio2 * 0.16, 0, 1);
+  // grass: biome moisture (single source grassLush, shared with vegetation
+  // tints) + SMOOTH dry patches + fine per-vertex grain. Dry patches pull
+  // toward straw but keep a green undertone — full-tan patches is what turned
+  // whole regions into mud flats. An olive mid-tone bridges lush and dry so
+  // transitions never band.
+  const lush = grassLush(x, z);
   let r = lerp(0.335, 0.235, lush);
   let g = lerp(0.395, 0.43, lush);
   let b = lerp(0.165, 0.14, lush);
-  // broad dry/straw patches from smooth fbm (~48m features, soft edges)
+  // broad dry/straw patches from smooth fbm (~48m features, soft edges) —
+  // capped weight: patches tint, they don't repaint
   const dryP = patchNoise.fbm(x * 0.021, z * 0.021, 2, 2, 0.5);
-  const patch = smoothstep(0.08, 0.5, dryP) * (1.05 - lush * 0.55);
+  const patch = smoothstep(0.08, 0.5, dryP) * (0.62 - lush * 0.3);
   if (patch > 0) {
-    r = lerp(r, 0.42, patch);
-    g = lerp(g, 0.395, patch);
-    b = lerp(b, 0.21, patch);
+    r = lerp(r, 0.41, patch);
+    g = lerp(g, 0.392, patch);
+    b = lerp(b, 0.205, patch);
   }
-  r += v * 0.45; g += v * 0.34; b += v * 0.24;
+  r += v * 0.30; g += v * 0.24; b += v * 0.18;
+  // dusty grass fade toward the shoulder tone near the road fringe — kills
+  // the hard tan-to-green line at the dirt/grass surf boundary
+  const rd = gs.roadDist ?? 99;
+  if (rd < 15) {
+    const dust = (1 - smoothstep(8, 15, rd)) * 0.5;
+    r = lerp(r, 0.385, dust);
+    g = lerp(g, 0.345, dust);
+    b = lerp(b, 0.215, dust);
+  }
   // rock blends by slope and altitude, snow caps (shader adds striation detail)
   const rk = rockBlend(h, slope);
   r = lerp(r, 0.42 + v, rk);
