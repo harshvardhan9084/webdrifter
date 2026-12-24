@@ -125,18 +125,34 @@ export class World {
 /** Vertex color rules — module level so the worker reuses identical logic.
     Palette values are AUTHORED in sRGB and converted to linear on write
     (see srgbToLinear): the renderer treats raw vertex colors as linear, so
-    writing display-intent values straight through washes the world out. */
+    writing display-intent values straight through washes the world out.
+    Patch/grain textures deliberately stay LOW amplitude here — the terrain
+    material shader (render/terrainmat.ts) adds per-pixel detail on top;
+    big vertex-level noise fights the pixel detail and reads as smears. */
 const bioNoise = new Noise2D(311);
 const bioNoise2 = new Noise2D(312);
+const patchNoise = new Noise2D(313);
+
+/** Slope/altitude rock blend 0..1 — shared by colorFor and the mesher so the
+    shader's rock detail (aRock attribute) matches the painted color. */
+export function rockBlend(h: number, slope: number): number {
+  return clamp(smoothstep(0.55, 0.95, slope) + smoothstep(58, 90, h), 0, 1);
+}
+
+/** Altitude snow blend 0..1 (same sharing contract as rockBlend). */
+export function snowBlend(h: number): number {
+  return smoothstep(105, 135, h);
+}
+
 export function colorFor(x: number, z: number, h: number, slope: number, gs: GroundSample, out: { r: number; g: number; b: number }): void {
-  const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.14 - 0.07;
+  const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.1 - 0.05;
   if (gs.surf === SURF_ROAD) {
     // WARM charcoal asphalt — deliberately not slowroads' cool grey/white.
     // patch noise + darker wheel-track wear bands at +-1.55m
     const patch = hash2(Math.floor(x * 0.09), Math.floor(z * 0.09), 41) * 0.05;
     const rd = gs.roadDist ?? 99;
-    const wear = Math.max(0, 1 - Math.abs(rd - 1.55) / 0.95) * 0.055;
-    const base = 0.152 + patch + v * 0.42 - wear;
+    const wear = Math.max(0, 1 - Math.abs(rd - 1.55) / 0.95) * 0.045;
+    const base = 0.24 + patch + v * 0.3 - wear;
     out.r = srgbToLinear(base * 1.09);
     out.g = srgbToLinear(base * 1.0);
     out.b = srgbToLinear(base * 0.88);
@@ -144,7 +160,7 @@ export function colorFor(x: number, z: number, h: number, slope: number, gs: Gro
   }
   if (gs.surf === SURF_LOT) {
     const patch = hash2(Math.floor(x * 0.09), Math.floor(z * 0.09), 41) * 0.05;
-    const base = 0.175 + patch + v * 0.42;
+    const base = 0.26 + patch + v * 0.3;
     out.r = srgbToLinear(base * 1.08);
     out.g = srgbToLinear(base * 1.0);
     out.b = srgbToLinear(base * 0.9);
@@ -152,45 +168,46 @@ export function colorFor(x: number, z: number, h: number, slope: number, gs: Gro
   }
   if (gs.surf === SURF_DIRT) {
     const rw = gs.roadW ?? 0;
+    // smooth ~11m mottling instead of hash blocks — blocky dirt read as stains
+    const dry = patchNoise.fbm(x * 0.09, z * 0.09, 2, 2, 0.5) * 0.5 + 0.5;
     if (rw > 0.02) {
       // gravel shoulder: blends from warm asphalt edge to earthy tan
       const t = clamp((rw - 0.02) * 2.2, 0, 1);
-      const dry = hash2(Math.floor(x * 0.2), Math.floor(z * 0.2), 31);
-      const r0 = 0.40 + dry * 0.09, g0 = 0.335 + dry * 0.07, b0 = 0.225;
-      out.r = srgbToLinear(clamp(lerp(r0, 0.30, t) + v * 0.4, 0, 1));
-      out.g = srgbToLinear(clamp(lerp(g0, 0.275, t) + v * 0.4, 0, 1));
-      out.b = srgbToLinear(clamp(lerp(b0, 0.225, t) + v * 0.4, 0, 1));
+      const r0 = 0.40 + dry * 0.07, g0 = 0.335 + dry * 0.06, b0 = 0.225;
+      out.r = srgbToLinear(clamp(lerp(r0, 0.30, t) + v * 0.3, 0, 1));
+      out.g = srgbToLinear(clamp(lerp(g0, 0.275, t) + v * 0.3, 0, 1));
+      out.b = srgbToLinear(clamp(lerp(b0, 0.225, t) + v * 0.3, 0, 1));
       return;
     }
-    const dry = hash2(Math.floor(x * 0.2), Math.floor(z * 0.2), 31);
-    out.r = srgbToLinear(clamp(0.40 + dry * 0.1 + v, 0, 1));
-    out.g = srgbToLinear(clamp(0.335 + dry * 0.08 + v, 0, 1));
+    out.r = srgbToLinear(clamp(0.40 + dry * 0.08 + v, 0, 1));
+    out.g = srgbToLinear(clamp(0.335 + dry * 0.07 + v, 0, 1));
     out.b = srgbToLinear(clamp(0.225 + v * 0.5, 0, 1));
     return;
   }
-  // grass: biome moisture banding (lush <-> dry over ~350m) + dry patches +
-  // fine per-vertex grain. Rock blends by slope and altitude, snow caps.
+  // grass: biome moisture banding (lush <-> dry over ~320m) + SMOOTH fbm dry
+  // patches + fine per-vertex grain. The lush/dry extremes sit closer than the
+  // old palette: wide gaps painted neon-vs-straw zones with hard edges.
   const bio = bioNoise.fbm(x * 0.0031, z * 0.0031, 2, 2, 0.5);
   const bio2 = bioNoise2.fbm(x * 0.011, z * 0.011, 2, 2, 0.5);
-  const lush = clamp(0.52 + bio * 0.62 + bio2 * 0.18, 0, 1);
-  let r = lerp(0.335, 0.205, lush);
-  let g = lerp(0.395, 0.44, lush);
-  let b = lerp(0.165, 0.13, lush);
-  // dry/straw patches where the moisture is low
-  const patch = smoothstep(0.5, 0.85, hash2(Math.floor(x * 0.045), Math.floor(z * 0.045), 13)) * (1.1 - lush * 0.65);
+  const lush = clamp(0.55 + bio * 0.5 + bio2 * 0.16, 0, 1);
+  let r = lerp(0.335, 0.235, lush);
+  let g = lerp(0.395, 0.43, lush);
+  let b = lerp(0.165, 0.14, lush);
+  // broad dry/straw patches from smooth fbm (~48m features, soft edges)
+  const dryP = patchNoise.fbm(x * 0.021, z * 0.021, 2, 2, 0.5);
+  const patch = smoothstep(0.08, 0.5, dryP) * (1.05 - lush * 0.55);
   if (patch > 0) {
-    r = lerp(r, 0.44, clamp(patch, 0, 1));
-    g = lerp(g, 0.41, clamp(patch, 0, 1));
-    b = lerp(b, 0.20, clamp(patch, 0, 1));
+    r = lerp(r, 0.42, patch);
+    g = lerp(g, 0.395, patch);
+    b = lerp(b, 0.21, patch);
   }
-  r += v * 0.55; g += v * 0.42; b += v * 0.3;
-  const rock = smoothstep(0.55, 0.95, slope) + smoothstep(58, 90, h);
-  const rk = clamp(rock, 0, 1);
+  r += v * 0.45; g += v * 0.34; b += v * 0.24;
+  // rock blends by slope and altitude, snow caps (shader adds striation detail)
+  const rk = rockBlend(h, slope);
   r = lerp(r, 0.42 + v, rk);
   g = lerp(g, 0.40 + v, rk);
   b = lerp(b, 0.36 + v * 0.6, rk);
-  // snow caps
-  const snow = smoothstep(105, 135, h);
+  const snow = snowBlend(h);
   out.r = srgbToLinear(clamp(lerp(r, 0.92, snow), 0, 1));
   out.g = srgbToLinear(clamp(lerp(g, 0.94, snow), 0, 1));
   out.b = srgbToLinear(clamp(lerp(b, 0.97, snow), 0, 1));

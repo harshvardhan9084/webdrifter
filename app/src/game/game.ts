@@ -17,6 +17,7 @@ import { CarState, makeCar, stepCar, CarInput, CarTuning, DEFAULT_TUNING } from 
 import { computeAuto, makeAutoState } from '../vehicle/autopilot';
 import { buildCar, CarVisual } from '../render/carmodel';
 import { Sky } from '../render/sky';
+import { terrainMaterial } from '../render/terrainmat';
 import { PostFX } from '../render/postfx';
 import { SkidMarks } from '../render/skids';
 import { Particles } from '../render/particles';
@@ -41,7 +42,7 @@ export class Game {
   camera: THREE.PerspectiveCamera;
   sky: Sky;
   postfx: PostFX;
-  private fog: THREE.Fog;
+  private fog: THREE.FogExp2;
   // world
   world: World;
   chunks: ChunkManager;
@@ -118,7 +119,10 @@ export class Game {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.camera = new THREE.PerspectiveCamera(settings.data.fov, orient.vw / orient.vh, 0.3, 3000);
-    this.fog = new THREE.Fog(0x9db8d0, 60, settings.data.fogDistance);
+    // exponential fog: clear near, thick far — aerial perspective that melts
+    // the terrain into the horizon instead of a linear wash. Density tracks
+    // the fogDistance setting so every preset keeps the same feel.
+    this.fog = new THREE.FogExp2(0x9db8d0, 1.35 / settings.data.fogDistance);
     this.scene.fog = this.fog;
 
     // ---- world (heavy) ----
@@ -346,19 +350,15 @@ export class Game {
       }
     }
     // fog
-    this.fog.far = s.fogDistance;
-    this.fog.near = Math.min(80, s.fogDistance * 0.1);
+    this.fog.density = 1.35 / s.fogDistance;
     this.camera.far = s.fogDistance + 400;
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
     this.sky.setExtent(this.camera.far);
     this.scene.background = this.fog.color;
-    // terrain material tier
-    const mat = s.materials === 0
-      ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
-      : s.materials === 1
-        ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
-        : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0.02, side: THREE.DoubleSide });
+    // terrain material tier — all tiers get the shader detail layer
+    // (potato just runs fewer noise octaves); see render/terrainmat.ts
+    const mat = terrainMaterial(s.materials as 0 | 1 | 2);
     this.chunks.setMaterial(mat);
     // vegetation / particles / skids
     if (this.props.vegetation !== s.vegetation) {
@@ -871,6 +871,7 @@ export class Game {
       this.dayTime = (this.dayTime + dt * 0.02) % 24;
     }
     this.sky.update(this.dayTime, this.fog, this.scene, [0, 90, 160, 260][s.shadows]);
+    this.sky.tick(dt);
     this.sky.sun.position.add(_tmp.set(this.car.x, 0, this.car.z));
     this.sky.sun.target.position.set(this.car.x, 0, this.car.z);
     this.sky.sun.target.updateMatrixWorld();

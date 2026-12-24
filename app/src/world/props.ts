@@ -6,6 +6,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { World, GroundSample, SURF_GRASS, srgbToLinear } from './world';
 import { generateCones } from './zones';
 import { mulberry32, hash2 } from '../core/mathx';
+import { Noise2D } from '../core/noise';
+
+// groves: trees cluster where this low-freq noise is high — uniform scatter
+// reads as "cone sprinkles", groves read as woods
+const groveNoise = new Noise2D(771);
 
 function treeGeometry(): THREE.BufferGeometry {
   const trunk = new THREE.CylinderGeometry(0.22, 0.32, 2.6, 5);
@@ -44,6 +49,7 @@ export class Props {
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
+  private col = new THREE.Color();
   activeTreeCount = 0;
   // solid obstacles for the car to hit: per-chunk flat lists of [x, z, radius].
   // Deterministic placement (chunk-hashed) means this cache is always in sync
@@ -57,12 +63,17 @@ export class Props {
     this.trees.count = 0;
     this.trees.frustumCulled = true;
     this.trees.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // per-instance tint (deep pine .. warmer green) so the woods aren't clones
+    this.trees.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(4000 * 3), 3);
+    this.trees.instanceColor.setUsage(THREE.DynamicDrawUsage);
 
     const rGeo = new THREE.IcosahedronGeometry(1, 0);
     const rMat = new THREE.MeshLambertMaterial({ color: 0x7d7f85, flatShading: true });
     this.rocks = new THREE.InstancedMesh(rGeo, rMat, 900);
     this.rocks.count = 0;
     this.rocks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.rocks.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(900 * 3), 3);
+    this.rocks.instanceColor.setUsage(THREE.DynamicDrawUsage);
 
     // cones
     const cGeo = new THREE.ConeGeometry(0.32, 0.85, 7);
@@ -122,12 +133,17 @@ export class Props {
       const [cx, cz] = key.split(',').map(Number);
       const solids: number[] = [];
       const rnd = mulberry32(hash2(cx, cz, 1234) * 0xffffffff | 0);
-      const attempts = Math.round(26 * dens);
+      const attempts = Math.round(30 * dens);
       for (let i = 0; i < attempts; i++) {
         const x = cx * 128 + rnd() * 128;
         const z = cz * 128 + rnd() * 128;
         this.world.ground(x, z, this.gs);
         if (this.gs.surf !== SURF_GRASS) continue;
+        // grove gate: trees cluster where noise is high, but the gate is
+        // deliberately soft — stragglers everywhere, groves where it's high.
+        // (a hard gate emptied whole regions of trees)
+        const grove = groveNoise.fbm(x * 0.0075, z * 0.0075, 2, 2, 0.5);
+        if (grove < -0.12 && rnd() < 0.52) continue;
         // keep trunks off the roadside sight-line: nothing solid within 9 m of
         // the center line (the shoulder is dirt anyway, this catches the fringe)
         if ((this.gs.roadDist ?? 99) < 9) continue;
@@ -137,14 +153,21 @@ export class Props {
           const s = 0.7 + rnd() * 0.85;
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - 0.15, z), this.q, this.sc.set(s, s * (0.85 + rnd() * 0.5), s));
-          this.trees.setMatrixAt(ti++, this.m4);
+          this.trees.setMatrixAt(ti, this.m4);
+          // tint: deep pine greens through warmer sage, subtle per tree
+          const tv = rnd();
+          this.trees.setColorAt(ti, this.col.setRGB(0.82 + 0.4 * tv, 0.92 + 0.18 * (1 - tv), 0.78 + 0.3 * rnd()));
+          ti++;
           solids.push(x, z, 0.3 * s + 0.12);       // trunk collider
         }
         if (rnd() < 0.3 && ri < this.rocks.instanceMatrix.count) {
           const s = 0.4 + rnd() * 1.6;
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - s * 0.3, z), this.q, this.sc.set(s, s * 0.7, s));
-          this.rocks.setMatrixAt(ri++, this.m4);
+          this.rocks.setMatrixAt(ri, this.m4);
+          const rv = rnd();
+          this.rocks.setColorAt(ri, this.col.setRGB(0.85 + 0.3 * rv, 0.85 + 0.28 * rv, 0.82 + 0.24 * rv));
+          ri++;
           solids.push(x, z, 0.72 * s + 0.08);      // rock collider
         }
       }
@@ -156,6 +179,8 @@ export class Props {
     this.rocks.count = ri;
     this.trees.instanceMatrix.needsUpdate = true;
     this.rocks.instanceMatrix.needsUpdate = true;
+    if (this.trees.instanceColor) this.trees.instanceColor.needsUpdate = true;
+    if (this.rocks.instanceColor) this.rocks.instanceColor.needsUpdate = true;
     this.trees.computeBoundingSphere();
     this.rocks.computeBoundingSphere();
     this.activeTreeCount = ti;

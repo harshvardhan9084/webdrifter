@@ -3,7 +3,7 @@
 // seed at init, then INCREMENTAL road segments whenever the path extends.
 // Falls back gracefully: if workers fail, chunks.ts meshes on the main thread.
 
-import { makeTerrain, colorFor, GroundSample } from './world';
+import { makeTerrain, colorFor, GroundSample, ROAD_HALF_W } from './world';
 import { RoadNetwork } from './roads';
 import { buildChunk } from './mesher';
 import { smoothstep, lerp } from '../core/mathx';
@@ -18,7 +18,7 @@ const gs: GroundSample = { h: 0, surf: 0, roadW: 0, lotW: 0, roadDist: 0, roadPh
 function ground(x: number, z: number, out: GroundSample): void {
   const hT = terrain!(x, z);
   const [d, ry, , , ph] = net!.query(x, z);
-  const halfW = 5.5;
+  const halfW = ROAD_HALF_W;
   const roadW = d === Infinity ? 0 : 1 - smoothstep(halfW - 0.5, halfW + 3.5, d);
   // zone blend (flat lots only — circuit/figure8 live in the road network)
   let zw = 0, zy = 0;
@@ -80,7 +80,7 @@ const inMsg = (e: MessageEvent) => {
     const geo = buildChunk(samplerApi, cx, cz, segs);
     (self as unknown as Worker).postMessage(
       { type: 'geo', cx, cz, segs, rid, geo },
-      [geo.positions.buffer, geo.colors.buffer, geo.indices.buffer],
+      [geo.positions.buffer, geo.colors.buffer, geo.surfs.buffer, geo.rocks.buffer, geo.indices.buffer],
     );
     return;
   }

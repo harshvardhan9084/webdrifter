@@ -2,7 +2,7 @@
 // Produces positions/colors/indices (with skirts to hide LOD seams).
 // Used by the mesh worker and the main-thread fallback.
 
-import { GroundSample } from './world';
+import { GroundSample, rockBlend, snowBlend } from './world';
 
 export interface MesherSampler {
   ground(x: number, z: number, out: GroundSample): void;
@@ -12,6 +12,11 @@ export interface MesherSampler {
 export interface ChunkGeo {
   positions: Float32Array;
   colors: Float32Array;
+  /** per-vertex surface id: 0 road, 1 lot, 2 dirt, 3 grass — drives the
+      terrain shader's per-surface detail (asphalt speckle, grass clumps…) */
+  surfs: Float32Array;
+  /** per-vertex rock+snow blend 0..1 — weight of the shader's rock striation */
+  rocks: Float32Array;
   indices: Uint32Array;
 }
 
@@ -51,6 +56,8 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
   const totalVerts = n * n + (n * 4 - 4); // grid + skirt
   const positions = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
+  const surfs = new Float32Array(totalVerts);
+  const rocks = new Float32Array(totalVerts);
 
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
@@ -72,6 +79,8 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
       colors[idx * 3] = col.r;
       colors[idx * 3 + 1] = col.g;
       colors[idx * 3 + 2] = col.b;
+      surfs[idx] = S[idx];
+      rocks[idx] = Math.min(1, rockBlend(h, slope) + snowBlend(h));
     }
   }
 
@@ -97,13 +106,18 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
   let sv = skirtBase;
   const edge = (i: number, j: number): number => {
     const src = (j * n + i) * 3;
+    const sv0 = sv;
     positions[sv * 3] = positions[src];
     positions[sv * 3 + 1] = positions[src + 1] - sk;
     positions[sv * 3 + 2] = positions[src + 2];
     colors[sv * 3] = colors[src] * 0.5;
     colors[sv * 3 + 1] = colors[src + 1] * 0.5;
     colors[sv * 3 + 2] = colors[src + 2] * 0.5;
-    return sv++;
+    const gsrc = j * n + i;
+    surfs[sv] = surfs[gsrc];
+    rocks[sv] = rocks[gsrc];
+    sv++;
+    return sv0;
   };
   // map perimeter grid index -> skirt vertex, in perimeter order
   const perim: [number, number][] = [];
@@ -124,5 +138,5 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
     indices[ii++] = gb; indices[ii++] = a; indices[ii++] = b;
   }
 
-  return { positions, colors, indices };
+  return { positions, colors, surfs, rocks, indices };
 }

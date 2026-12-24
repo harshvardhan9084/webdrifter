@@ -7,8 +7,9 @@
 import * as THREE from 'three';
 import { World } from './world';
 import { colorFor, GroundSample } from './world';
-import { buildChunk, CHUNK_SIZE } from './mesher';
+import { buildChunk, CHUNK_SIZE, ChunkGeo } from './mesher';
 import { TERRAIN_SEG } from '../core/settings';
+import { terrainMaterial } from '../render/terrainmat';
 
 interface ChunkEntry {
   mesh: THREE.Mesh;
@@ -34,7 +35,7 @@ export class ChunkManager {
   queueLen = 0;
 
   constructor(private world: World) {
-    this.material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    this.material = terrainMaterial(1);
     this.initWorker();
   }
 
@@ -133,12 +134,12 @@ export class ChunkManager {
     }
   }
 
-  private onGeo(cx: number, cz: number, segs: number, rid: number, geo: { positions: Float32Array; colors: Float32Array; indices: Uint32Array }) {
+  private onGeo(cx: number, cz: number, segs: number, rid: number, geo: ChunkGeo) {
     const key = this.key(cx, cz);
     const pend = this.pending.get(key);
     if (pend !== rid) { this.pending.delete(key); return; } // stale
     this.pending.delete(key);
-    this.install(key, cx, cz, segs, geo.positions, geo.colors, geo.indices);
+    this.install(key, cx, cz, segs, geo.positions, geo.colors, geo.surfs, geo.rocks, geo.indices);
   }
 
   private meshMainThread(key: string, cx: number, cz: number, segs: number) {
@@ -149,16 +150,18 @@ export class ChunkManager {
       },
       cx, cz, segs,
     );
-    this.install(key, cx, cz, segs, geo.positions, geo.colors, geo.indices);
+    this.install(key, cx, cz, segs, geo.positions, geo.colors, geo.surfs, geo.rocks, geo.indices);
   }
 
-  private install(key: string, cx: number, cz: number, segs: number, positions: Float32Array, colors: Float32Array, indices: Uint32Array) {
+  private install(key: string, cx: number, cz: number, segs: number, positions: Float32Array, colors: Float32Array, surfs: Float32Array, rocks: Float32Array, indices: Uint32Array) {
     // dispose previous if LOD changed
     const cur = this.chunks.get(key);
     if (cur) this.disposeEntry(key, cur);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.setAttribute('aSurf', new THREE.BufferAttribute(surfs, 1));
+    g.setAttribute('aRock', new THREE.BufferAttribute(rocks, 1));
     g.setIndex(new THREE.BufferAttribute(indices, 1));
     g.computeVertexNormals();
     g.computeBoundingSphere();
@@ -179,8 +182,11 @@ export class ChunkManager {
   }
 
   setMaterial(m: THREE.Material) {
+    const old = this.material;
     this.material = m;
     for (const [, e] of this.chunks) e.mesh.material = m;
+    // swap replaces every reference — release the old program/resources
+    if (old !== m && 'dispose' in old) old.dispose();
   }
 
   /** live chunk keys (for vegetation rebuilds) */
