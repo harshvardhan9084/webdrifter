@@ -253,47 +253,81 @@ export class Props {
 
   vegetation: number;
 
+  /** Time-sliced rebuild state (see rebuildAround/tick). */
+  private rb: {
+    keys: string[];
+    carX: number; carZ: number;
+    idx: number;
+    ti: number; li: number; bi2: number; tfi: number; ri: number;
+    solids: Map<string, number[]>;
+  } | null = null;
+
   /** Rebuild vegetation instances around a world position using the visible
-      chunk set. Near chunks (<= 2 rings) also seed bushes and grass tufts —
-      far chunks only get trees/rocks, so the rebuild cost stays flat while
-      the near field gets dense. */
+      chunk set (time-sliced -- see tick). Near chunks (<= 2 rings) also seed
+      bushes and grass tufts -- far chunks only get trees/rocks, so the
+      rebuild cost stays flat while the near field gets dense.
+
+      Time slicing: a full rebuild costs ~5-7k ground queries (~40 ms desktop,
+      ~120 ms phone). As ONE main-thread call that was a periodic hitch every
+      0.35 s while streaming -- a big slice of the "LOT lag just in normal
+      settings" report. rebuildAround() now only STARTS a rebuild; tick()
+      processes chunks under a per-frame budget and flips the instance counts
+      when the last chunk lands (old instances stay visible until then). */
   rebuildAround(carX: number, carZ: number, chunkKeys: Iterable<string>) {
     const dens = this.vegetation;
     if (dens <= 0.01) {
       this.trees.count = 0; this.leafTrees.count = 0; this.bushes.count = 0;
       this.tufts.count = 0; this.rocks.count = 0; this.activeTreeCount = 0;
       this.colliders.clear();
+      this.rb = null;
       return;
     }
+    const keys = [...chunkKeys];
+    // near chunks first so the visible field fills in before the far wings
     const ccx = Math.floor(carX / 128), ccz = Math.floor(carZ / 128);
-    let ti = 0, li = 0, bi2 = 0, tfi = 0, ri = 0;
-    const keysSet = new Set<string>();
-    for (const key of chunkKeys) {
-      keysSet.add(key);
+    keys.sort((a, b) => {
+      const [ax, az] = a.split(',').map(Number);
+      const [bx, bz] = b.split(',').map(Number);
+      const da = Math.max(Math.abs(ax - ccx), Math.abs(az - ccz));
+      const db = Math.max(Math.abs(bx - ccx), Math.abs(bz - ccz));
+      return da - db;
+    });
+    this.rb = { keys, carX, carZ, idx: 0, ti: 0, li: 0, bi2: 0, tfi: 0, ri: 0, solids: new Map() };
+  }
+
+  /** process pending rebuild chunks under a ms budget; call once per frame */
+  tick(budgetMs: number) {
+    const rb = this.rb;
+    if (!rb) return;
+    const t0 = performance.now();
+    const dens = this.vegetation;
+    const ccx = Math.floor(rb.carX / 128), ccz = Math.floor(rb.carZ / 128);
+    let ti = rb.ti, li = rb.li, bi2 = rb.bi2, tfi = rb.tfi, ri = rb.ri;
+    while (rb.idx < rb.keys.length) {
+      const key = rb.keys[rb.idx++];
       const [cx, cz] = key.split(',').map(Number);
       const solids: number[] = [];
       const rnd = mulberry32(hash2(cx, cz, 1234) * 0xffffffff | 0);
       const ring = Math.max(Math.abs(cx - ccx), Math.abs(cz - ccz));
       const near = ring <= 2;
       // --- trees + rocks: every chunk (groves gate density softly) ---
-      const attempts = Math.round(30 * dens);
+      const attempts = Math.round(26 * dens);
       for (let i = 0; i < attempts; i++) {
         const x = cx * 128 + rnd() * 128;
         const z = cz * 128 + rnd() * 128;
         this.world.ground(x, z, this.gs);
         if (this.gs.surf !== SURF_GRASS) continue;
-        // keep trunks off the roadside sight-line: nothing solid within 11 m of
-        // the center line (the road widened to 10.8 m; the shoulder is dirt
+        // keep trunks off the roadside sight-line: nothing solid within 12.5 m
+        // of the center line (the road is 12.8 m wide; the shoulder is dirt
         // anyway, this catches the fringe)
         const rd = this.gs.roadDist ?? 99;
-        if (rd < 11) continue;
-        // roadside framing band (10..26 m): trees there frame the corridor —
-        // outside groves they're rare, on the corridor they're the scenery
-        const frameBand = rd > 10 && rd < 26;
+        if (rd < 12.5) continue;
+        // roadside framing band (11.5..28 m): trees there frame the corridor
+        const frameBand = rd > 11.5 && rd < 28;
         // grove gate: trees cluster where noise is high, but the gate is
-        // deliberately soft — stragglers everywhere, groves where it's high.
-        // (a hard gate emptied whole regions of trees) The corridor band gets
-        // a much softer gate so the road runs THROUGH scenery, not past it.
+        // deliberately soft -- stragglers everywhere, groves where it's high.
+        // The corridor band gets a much softer gate so the road runs THROUGH
+        // scenery, not past it.
         const grove = groveNoise.fbm(x * 0.0075, z * 0.0075, 2, 2, 0.5);
         if (grove < -0.12 && rnd() < (frameBand ? 0.16 : 0.52)) continue;
         // species by biome moisture: wet groves turn deciduous, dry stay pine
@@ -304,7 +338,7 @@ export class Props {
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - 0.1, z), this.q, this.sc.set(s, s * (0.9 + rnd() * 0.35), s));
           this.leafTrees.setMatrixAt(li, this.m4);
-          // tint: wet-deep green .. dry golden-olive, pushed BRIGHT — dark
+          // tint: wet-deep green .. dry golden-olive, pushed BRIGHT -- dark
           // albedo under strong sun read as black silhouettes at distance
           const tv = 1 - lush * 0.55 + rnd() * 0.22;
           this.leafTrees.setColorAt(li, this.col.setRGB(0.95 + 0.5 * tv, 1.08 + 0.26 * tv, 0.78 + 0.36 * (1 - tv)));
@@ -317,7 +351,7 @@ export class Props {
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
           this.m4.compose(this.v.set(x, this.gs.h - 0.15, z), this.q, this.sc.set(s, s * (0.85 + rnd() * 0.5), s));
           this.trees.setMatrixAt(ti, this.m4);
-          // tint: bright pine greens through warm sage — never silhouette-dark
+          // tint: bright pine greens through warm sage -- never silhouette-dark
           const tv = rnd();
           this.trees.setColorAt(ti, this.col.setRGB(1.05 + 0.5 * tv, 1.15 + 0.28 * (1 - tv), 0.95 + 0.38 * rnd()));
           ti++;
@@ -336,13 +370,13 @@ export class Props {
       }
       // --- bushes + tufts: near chunks only (they must be close to matter) ---
       if (near) {
-        const bAttempts = Math.round(26 * dens);
+        const bAttempts = Math.round(22 * dens);
         for (let i = 0; i < bAttempts; i++) {
           const x = cx * 128 + rnd() * 128;
           const z = cz * 128 + rnd() * 128;
           this.world.ground(x, z, this.gs);
           if (this.gs.surf !== SURF_GRASS) continue;
-          if ((this.gs.roadDist ?? 99) < 9) continue;
+          if ((this.gs.roadDist ?? 99) < 10) continue;
           if (bi2 >= this.bushes.instanceMatrix.count) break;
           const s = 0.55 + rnd() * 0.9;
           this.q.setFromAxisAngle(this.v.set(0, 1, 0), rnd() * Math.PI * 2);
@@ -353,13 +387,13 @@ export class Props {
           this.bushes.setColorAt(bi2, this.col.setRGB(0.92 + 0.44 * tv, 1.05 + 0.22 * tv, 0.78 + 0.32 * (1 - tv)));
           bi2++;
         }
-        const tAttempts = Math.round(170 * dens);
+        const tAttempts = Math.round(140 * dens);
         for (let i = 0; i < tAttempts; i++) {
           const x = cx * 128 + rnd() * 128;
           const z = cz * 128 + rnd() * 128;
           this.world.ground(x, z, this.gs);
           if (this.gs.surf !== SURF_GRASS) continue;
-          if ((this.gs.roadDist ?? 99) < 7.5) continue;
+          if ((this.gs.roadDist ?? 99) < 8.5) continue;
           if (tfi >= this.tufts.instanceMatrix.count) break;
           // tufts need BODY to read from a 2 m chase camera: 0.9..2.4 scale
           const s = 1.1 + rnd() * 1.5;
@@ -376,10 +410,14 @@ export class Props {
           tfi++;
         }
       }
-      this.colliders.set(key, solids);
+      rb.solids.set(key, solids);
+      if (performance.now() - t0 > budgetMs && rb.idx < rb.keys.length) {
+        rb.ti = ti; rb.li = li; rb.bi2 = bi2; rb.tfi = tfi; rb.ri = ri;
+        return; // finish next frame
+      }
     }
-    // drop chunks that streamed out
-    for (const k of this.colliders.keys()) if (!keysSet.has(k)) this.colliders.delete(k);
+    // done: swap in the fresh collider map and flip instance counts
+    this.colliders = rb.solids;
     this.trees.count = ti;
     this.leafTrees.count = li;
     this.bushes.count = bi2;
@@ -391,6 +429,7 @@ export class Props {
       m.computeBoundingSphere();
     }
     this.activeTreeCount = ti + li;
+    this.rb = null;
   }
 
   /** solid obstacles near (x, z) within r meters → out flat [x, z, radius, ...].

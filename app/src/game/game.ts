@@ -524,7 +524,7 @@ export class Game {
     // on phones and integrated GPUs ("the very 'off' settings make it
     // smooth"). Stylized tiers render at ≤1.3× CSS pixels — visually near
     // free at gameplay distance; the realistic tier (materials 2) keeps 2×.
-    const cap = s.materials >= 2 ? 2.0 : 1.3;
+    const cap = s.materials >= 2 ? 2.0 : this.touchDevice ? 1.0 : 1.3;
     const ratio = Math.min(dpr * s.renderScale * this.govScale, cap);
     const w = orient.vw, h = orient.vh;
     // resizing the drawing buffer reallocates it and shows a 1-frame black
@@ -662,6 +662,9 @@ export class Game {
 
   private placeCar(x: number, z: number, gy: number, yaw: number) {
     this.car.x = x; this.car.z = z; this.car.y = gy + 0.36;
+    // the climb-rate clamp chases car.gyPrev — sync it or a teleport to high
+    // ground makes the body ooze up to the new elevation for a second
+    this.car.gyPrev = gy;
     this.car.yaw = yaw; this.car.vx = 0; this.car.vz = 0; this.car.vy = 0;
     this.car.yawRate = 0; this.car.gear = 1; this.car.rpm = 900;
     this.car.beta = 0; this.car.driftAngleDeg = 0; this.car.axB = 0; this.car.ayB = 0;
@@ -944,10 +947,10 @@ export class Game {
     this.chunks.update(this.car.x, this.car.z, viewDist, s.terrainLod);
     // lane paint follows the live chunk set (one overlay built per frame max)
     this.markings.update(this.chunks.keys());
-    // props rebuild when the chunk set changed — THROTTLED: during streaming
-    // the set changes on every chunk install, and a rebuild costs ~7k ground
-    // queries (trees + near-field tufts/bushes). 0.35s cadence keeps the
-    // placement fresh without hitching every install.
+    // vegetation rebuilds are TIME-SLICED: rebuildAround() only stages the
+    // job, tick() spends ~2.5 ms per frame placing instances. The old single
+    // ~7k-ground-query rebuild hitched the main thread every 0.35 s while
+    // streaming — a fat slice of the phone lag report.
     const keyStr = `${Math.floor(this.car.x / 128)},${Math.floor(this.car.z / 128)}|${this.chunks.chunksLive}`;
     this.propsTimer -= dt;
     if (keyStr !== this.lastChunkKeys && this.propsTimer <= 0) {
@@ -955,6 +958,7 @@ export class Game {
       this.propsTimer = 0.35;
       this.props.rebuildAround(this.car.x, this.car.z, this.chunks.keys());
     }
+    this.props.tick(2.5);
 
     // systems
     this.skids.update(dt);
@@ -1041,8 +1045,13 @@ export class Game {
     this.bench = null;
     let preset: 'off' | 'low' | 'medium' | 'high' = 'off';
     if (this.touchDevice) {
-      if (avg > 50) preset = 'medium';
-      else if (avg > 38) preset = 'low';
+      // phones: the bench runs at 'off' (fog 420, ~60 chunks, no bloom,
+      // 0.65 scale) — a device that holds 50 FPS THERE will NOT hold medium
+      // (fog 900 = ~3x the terrain window + bloom + 1.3 px ratio ≈ 4-5x the
+      // GPU work). Auto-tuning phones straight to medium is exactly the
+      // "LOT lag just in normal settings" report, so the ladder now caps at
+      // 'low'; medium/high stay a deliberate manual choice.
+      if (avg > 52) preset = 'low';
     } else {
       if (avg > 55) preset = 'high';
       else if (avg > 40) preset = 'medium';

@@ -70,6 +70,9 @@ export interface CarState {
   driftAngleDeg: number;
   engineLoad: number;
   offRoad: boolean;
+  /** previous step's accepted ground height — the climb-rate clamp target
+      (steep walls can't teleport the body up; see stepCar vertical block) */
+  gyPrev: number;
 }
 
 export interface CarInput {
@@ -149,6 +152,7 @@ export function makeCar(): CarState {
     gear: 1, rpm: IDLE_RPM, shiftTimer: 0,
     wheels: [mk(), mk(), mk(), mk()],
     drifting: false, driftAngleDeg: 0, engineLoad: 0, offRoad: false,
+    gyPrev: 0,
   };
 }
 
@@ -389,6 +393,35 @@ export function stepCar(
     fWZ -= (car.vz / car.speed) * rr;
   }
 
+  // ---------------- steep-terrain wall ----------------
+  // The ground follower rode ANY slope like a ramp: the car drove up
+  // near-vertical banks and cliff faces ("building ramp up on cliffs"), and
+  // half-buried bodies read as "the car goes through the terrain". Real
+  // tires pull maybe 30°: beyond that, remove the uphill velocity component
+  // (ramped in over 0.62..1.07 grade) so walls BLOCK the car while it keeps
+  // sliding ALONG the contour. Gentle embankments (max 23° after the
+  // corridor rework) stay fully drivable.
+  if (!inAir && car.speed > 0.4) {
+    const ghFw = (ghHeights[0] + ghHeights[1]) * 0.5;
+    const ghRw = (ghHeights[2] + ghHeights[3]) * 0.5;
+    const ghLw = (ghHeights[0] + ghHeights[2]) * 0.5;
+    const ghRw2 = (ghHeights[1] + ghHeights[3]) * 0.5;
+    const gFw = (ghFw - ghRw) / WHEELBASE;          // rise per m, forward
+    const gSw = (ghRw2 - ghLw) / (TRACK * 0.975);   // rise per m, left
+    const grad = Math.hypot(gFw, gSw);
+    if (grad > 0.62) {
+      const ux = fX * gFw + lX * gSw, uz = fZ * gFw + lZ * gSw;
+      const ul = Math.hypot(ux, uz) || 1;
+      const nx = ux / ul, nz = uz / ul;             // uphill unit vector
+      const vUp = car.vx * nx + car.vz * nz;
+      if (vUp > 0) {
+        const cut = clamp((grad - 0.62) / 0.45, 0, 1) * Math.min(1, vUp * 0.35);
+        car.vx -= nx * vUp * cut;
+        car.vz -= nz * vUp * cut;
+      }
+    }
+  }
+
   // ---------------- assists (level 2 stability) ----------------
   if (tuning.assist >= 2) {
     moment -= car.yawRate * 620;
@@ -426,7 +459,15 @@ export function stepCar(
 
   // ---------------- vertical (real gravity + suspension spring-damper) ----------------
   const gy = (ghHeights[0] + ghHeights[1] + ghHeights[2] + ghHeights[3]) / 4;
-  const targetY = gy + RIDE_HEIGHT + SAG;
+  // climb-rate clamp on the GROUND ITSELF (not the body-relative target —
+  // that broke the SAG static equilibrium and let the car sink forever).
+  // gy can rise at most maxRise per step (≈ what wheels could physically
+  // carry the body over); it can DROP freely, so jumps and crests still
+  // launch for real. Steady state is untouched: gy constant → target = gy.
+  const maxRise = dt * (3.0 + Math.max(0, car.speed) * 0.42);
+  const gyC = Math.min(gy, car.gyPrev + maxRise);
+  car.gyPrev = gyC;
+  const targetY = gyC + RIDE_HEIGHT + SAG;
   // airborne: body is still up where the crest launched it while the target
   // has already dropped to the valley floor (slope-safe: converges to 0 at rest)
   car.airborne = (car.y - targetY) > 0.18;

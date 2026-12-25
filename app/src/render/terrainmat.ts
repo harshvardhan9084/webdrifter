@@ -52,8 +52,10 @@ const DETAIL_GLSL = /* glsl */ `
   float lum = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
   float snowM = smoothstep(0.5, 0.72, lum);          // snow stays clean and smooth
   // macro variation — broad value shifts so flats never read as flat plastic
+  // (weights lowered: at phone draw distances the old ±0.20 band plus the
+  // vertex grain aliased into a diamond moiré across hillsides)
   float macro = tdFbm(tp * 0.011, 2);
-  diffuseColor.rgb *= 0.86 + 0.20 * macro;
+  diffuseColor.rgb *= 0.90 + 0.14 * macro;
   float n1 = 0.0; float n2 = 0.0;
   if (vSurf < 0.5) {            // asphalt road: aggregate + mottling
     n1 = tdNoise(tp * 1.7);
@@ -73,7 +75,7 @@ const DETAIL_GLSL = /* glsl */ `
   } else {                      // grass: clumpy grain + hue wobble + blade flecks
     n1 = mix(0.5, tdFbm(tp * 0.55, TD_OCT - 1), mf);
     n2 = tdNoise(tp * 2.6) * hf;
-    diffuseColor.rgb *= 0.84 + 0.22 * n1 + 0.13 * (n2 - 0.5);
+    diffuseColor.rgb *= 0.88 + 0.16 * n1 + 0.09 * (n2 - 0.5);
     // hue wobble — warm yellow-green vs cool green patches, breaks the
     // single-hue felt look without fighting the vertex-level biome colors
     float hue = tdFbm(tp * 0.023, 2);

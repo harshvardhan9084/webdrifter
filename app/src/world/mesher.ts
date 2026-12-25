@@ -100,10 +100,13 @@ export function buildChunk(sampler: MesherSampler, cx: number, cz: number, segs:
     }
   }
 
-  // skirt: duplicate perimeter verts lowered by 6, stitch down (0.72: pure
-  // 0.5 painted black cliff walls wherever a LOD seam met an embankment)
+  // skirt: duplicate perimeter verts lowered by 9, stitch down (0.72: pure
+  // 0.5 painted black cliff walls wherever a LOD seam met an embankment).
+  // 9 m (up from 6): fill embankments next to a not-yet-streamed neighbour
+  // chunk showed sky past the skirt on phones — deeper skirts buy streaming
+  // headroom for free.
   const skirtBase = n * n;
-  const sk = 6;
+  const sk = 9;
   let sv = skirtBase;
   const edge = (i: number, j: number): number => {
     const src = (j * n + i) * 3;

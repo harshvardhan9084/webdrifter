@@ -153,7 +153,7 @@ export class RoadPath {
       const o = (i - from) * 8;
       out[o] = this.px[i]; out[o + 1] = this.py[i]; out[o + 2] = this.pz[i];
       out[o + 3] = this.px[i + 1]; out[o + 4] = this.py[i + 1]; out[o + 5] = this.pz[i + 1];
-      out[o + 6] = 10.8; // ROAD_WIDTH (2 * ROAD_HALF_W 5.4) — keep in sync with world.ts
+      out[o + 6] = 12.8; // ROAD_WIDTH (2 * ROAD_HALF_W 6.4) — keep in sync with world.ts
       out[o + 7] = i * DS;
     }
     this.flushed = n - 1;

@@ -13,10 +13,11 @@ export const SURF_LOT = 1;
 export const SURF_DIRT = 2;
 export const SURF_GRASS = 3;
 
-/** Asphalt corridor half-width (m). roadpath.packedNew writes width 10.8 —
-    keep the two in sync. Widened on player request: 9.5 m felt cramped for
-    drift link-ups; 10.8 m is roomy without reading as a runway. */
-export const ROAD_HALF_W = 5.4;
+/** Asphalt corridor half-width (m). roadpath.packedNew writes width 12.8 —
+    keep the two in sync. Widened twice on player request: 9.5 m felt cramped
+    for drift link-ups, and 10.8 m still read tight on phones next to the
+    12-13 m zone ribbons; 12.8 m matches them without being a runway. */
+export const ROAD_HALF_W = 6.4;
 
 /** authored sRGB -> linear. three 0.170 runs with ColorManagement enabled:
     raw vertex-color buffers are consumed as LINEAR, so authoring values
@@ -39,13 +40,15 @@ export interface GroundSample {
     had a 12x12 km fence with edge mountains; mountains now come from a
     continental mask noise so ranges appear everywhere, forever.
 
-    Extra care pass 2 (shape variety): the raw sum still read as "just up
-    or down" — one smooth hill language everywhere. Now masked MESAS terrace
-    whole regions into stepped benches, masked BASINS sink dry hollows into
-    the lowlands, and a mid-frequency rolling band fills the 200-500 m gap
-    between hill and detail so slopes stop being one long planar face.
-    Together with the domain warp and the cut/fill road corridor, the two
-    sides of the road finally look like different countries. */
+    Extra care pass 2 (shape variety) overshot: masked mesas + 92 m ridged
+    ranges put 40-90 m walls right against the road corridor, and with the
+    30 m shoulder clamp every cut read as a carved canyon ("carving road
+    inside mountains and building ramp up on cliffs"). Pass 3 keeps the
+    variety vocabulary but at DRIVABLE scale: hills/broad amplitudes are
+    roughly halved, ridges drop to a rare 34 m backdrop that only lifts the
+    far horizon, mesa steps halve to 6 m, basins to 7 m. The road's 6% grade
+    cap can now actually CHASE the terrain, so cuts/fills stay shallow and
+    both sides read as rolling countryside, not canyon walls. */
 export function makeTerrain(seed = 77): (x: number, z: number) => number {
   const n = new Noise2D(seed);
   const n2 = new Noise2D(seed + 500);
@@ -57,29 +60,32 @@ export function makeTerrain(seed = 77): (x: number, z: number) => number {
     const wx = n.fbm(x * 0.0011 + 3.7, z * 0.0011 - 1.2, 2, 2, 0.5) * 55;
     const wz = n2.fbm(x * 0.0011 - 8.1, z * 0.0011 + 4.4, 2, 2, 0.5) * 55;
     const xs = x + wx, zs = z + wz;
-    const hills = n.fbm(xs * 0.00085, zs * 0.00085, 4, 2.1, 0.5) * 22;
-    const broad = n3.fbm(xs * 0.00026, zs * 0.00026, 3, 2, 0.5) * 30;
-    const rolling = n4.fbm(xs * 0.0031, zs * 0.0031, 3, 2.05, 0.5) * 6.5;
-    const detail = n2.fbm(xs * 0.006, zs * 0.006, 2, 2, 0.5) * 1.7;
-    // mountain RANGES: ridges gated by a low-frequency continental mask
-    const mask = smoothstep(0.12, 0.62, n3.fbm(x * 0.00013, z * 0.00013, 2, 2, 0.5) * 0.5 + 0.5);
-    const ridge = n2.ridged(xs * 0.00072, zs * 0.00072, 4) * 92 * mask;
+    const hills = n.fbm(xs * 0.00085, zs * 0.00085, 4, 2.1, 0.5) * 10;
+    const broad = n3.fbm(xs * 0.00026, zs * 0.00026, 3, 2, 0.5) * 13;
+    const rolling = n4.fbm(xs * 0.0031, zs * 0.0031, 3, 2.05, 0.5) * 3.2;
+    const detail = n2.fbm(xs * 0.006, zs * 0.006, 2, 2, 0.5) * 1.2;
+    // mountain RANGES: a rare continental mask lifts the FAR horizon only —
+    // amplitude 34 m at ~2 km wavelength sits inside what a 6%-grade road can
+    // approach without deep cuts, and the road EMA (~155 m) tracks it
+    const mask = smoothstep(0.30, 0.72, n3.fbm(x * 0.00009, z * 0.00009, 2, 2, 0.5) * 0.5 + 0.5);
+    const ridge = n2.ridged(xs * 0.00048, zs * 0.00048, 3) * 34 * mask;
     let h = hills + broad + rolling + detail + ridge;
-    // mesa regions: terrace the heightfield into benches (12 m steps) —
-    // flat tops, steep-but-smooth risers. Masked so plateaus and rolling
-    // hills coexist; weight 0.85 keeps a hint of the original slope so
+    // mesa regions: terrace the heightfield into benches (6 m steps —
+    // halved from 12 m so risers stay inside what the car can still drop
+    // down and the generator can cut through). Masked so plateaus and
+    // rolling hills coexist; weight 0.5 keeps half the original slope so
     // benches never read as perfectly planar slabs.
-    const mesa = smoothstep(0.58, 0.78, n4.fbm(x * 0.00016 + 7.7, z * 0.00016 - 3.1, 2, 2, 0.5) * 0.5 + 0.5);
+    const mesa = smoothstep(0.62, 0.80, n4.fbm(x * 0.00016 + 7.7, z * 0.00016 - 3.1, 2, 2, 0.5) * 0.5 + 0.5);
     if (mesa > 0.001) {
-      const step = 12;
+      const step = 6;
       const q = Math.floor(h / step) * step;
       const t = smoothstep(0.22, 0.62, h - q);
-      h = lerp(h, q + t * step, mesa * 0.85);
+      h = lerp(h, q + t * step, mesa * 0.5);
     }
     // basin regions: sink the LOW ground into dry hollows — smoothstep from
-    // 14 m down to 2 m means only valleys deepen, slopes and ridges untouched
+    // 8 m down to 2 m means only valleys deepen, slopes and ridges untouched
     const basin = smoothstep(0.6, 0.82, n2.fbm(x * 0.00019 - 4.2, z * 0.00019 + 8.8, 2, 2, 0.5) * 0.5 + 0.5);
-    if (basin > 0.001) h -= basin * smoothstep(14, 2, h) * 14;
+    if (basin > 0.001) h -= basin * smoothstep(8, 2, h) * 7;
     // valley floors: pull low ground toward 0 so plains read as plains —
     // the raw sum never settles and every basin looks like a half-pipe
     const vf = 1 - smoothstep(4, 16, h);
@@ -107,16 +113,15 @@ export class World {
 
   /** Full ground query: height + surface + asphalt weights. Reuses `out`.
 
-      Cut/fill corridor: the old fixed 4 m blend hit raw terrain still riding
-      its own elevation, so every cut through a hill ended in a near-vertical
-      bank 8 m from the center line — the car body visually sunk into that
-      wall, and both shoulders were mirror-symmetric trapezoids. Now the
-      shoulder width GROWS with the height gap between terrain and road
-      (1.5 m of grade per 1 m of rise, clamped 3..26 m): uphill the road carves
-      a long cut, downhill it rides a short fill embankment — asymmetric,
-      drivable, and mesh-exact where it matters because the ramp is LINEAR in
-      lateral distance (an affine field is reproduced exactly by triangle
-      interpolation, so wheels no longer sink between grid vertices). */
+      Cut/fill corridor: the shoulder width GROWS with the height gap between
+      terrain and road, and the growth rate sets the worst-case bank slope.
+      The old 1.7x growth clamped at 26-30 m turned any 40 m gap into a 53°
+      canyon wall. Now every 1 m of rise buys 2.4 m of lateral run (clamped
+      5..52 m): worst case ~23°, which reads as a grassy embankment rather
+      than a rock cut — and stays inside the slope limit the car physics
+      will actually climb (see carphys steep-terrain wall). The ramp stays
+      LINEAR in lateral distance: an affine field is reproduced exactly by
+      triangle interpolation, so wheels never sink between grid vertices. */
   ground(x: number, z: number, out: GroundSample): void {
     const hT = this.terrain(x, z);
     const [d, ry, , , ph] = this.net.query(x, z);
@@ -129,7 +134,7 @@ export class World {
     if (d !== Infinity) {
       const gap = Math.abs(hT - ry);
       const inner = halfW - 0.35;
-      const outer = inner + Math.min(30, Math.max(3, gap * 1.7));
+      const outer = inner + Math.min(52, Math.max(5, gap * 2.4));
       corridorW = d <= inner ? 1 : d >= outer ? 0 : (outer - d) / (outer - inner);
     }
     const [zw0, zy] = zoneBlend(x, z, this.terrain);
@@ -211,10 +216,11 @@ export function grassLush(x: number, z: number): number {
 }
 
 export function colorFor(x: number, z: number, h: number, slope: number, gs: GroundSample, out: { r: number; g: number; b: number }): void {
-  // fine per-vertex grain — deliberately LOW amplitude: the terrain shader
-  // adds per-pixel detail on top, and coarse vertex speckle aliases into
-  // stripes at distance (the old ±0.05 wash read as contour bands on hills)
-  const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.055 - 0.0275;
+  // fine per-vertex grain — VERY low amplitude now: sampled at the 2.9 m
+  // mesh grid, the old ±0.0275 speckle aliased into a diamond moiré across
+  // whole hillsides (visible in the phone screenshots). The terrain shader's
+  // per-pixel detail owns texture from here on; this only breaks repetition.
+  const v = hash2(Math.floor(x * 0.5), Math.floor(z * 0.5), 7) * 0.02 - 0.01;
   if (gs.surf === SURF_ROAD) {
     // WARM charcoal asphalt — deliberately not slowroads' cool grey/white.
     // patch noise + darker wheel-track wear bands at +-1.55m
@@ -296,8 +302,8 @@ export function colorFor(x: number, z: number, h: number, slope: number, gs: Gro
   // dusty grass fade toward the shoulder tone near the road fringe — kills
   // the hard tan-to-green line at the dirt/grass surf boundary
   const rd = gs.roadDist ?? 99;
-  if (rd < 15) {
-    const dust = (1 - smoothstep(8, 15, rd)) * 0.5;
+  if (rd < 17) {
+    const dust = (1 - smoothstep(9, 17, rd)) * 0.5;
     r = lerp(r, 0.385, dust);
     g = lerp(g, 0.345, dust);
     b = lerp(b, 0.215, dust);
