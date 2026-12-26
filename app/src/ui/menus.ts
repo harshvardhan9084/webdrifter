@@ -18,7 +18,7 @@ export interface MenuCallbacks {
   audioState(): string;
   sessionStats(): {
     distKm: number; score: number; bestDrift: number; bestLap: number; clock: string;
-    topKmh: number; auto: string; weather: string; ghost: string;
+    topKmh: number; auto: string;
   };
 }
 
@@ -170,9 +170,7 @@ export class Menus {
       stat(String(st.bestDrift), 'TOP DRIFT') +
       stat(lapTxt, 'BEST LAP') +
       stat(String(st.topKmh), 'TOP KM/H') +
-      stat(st.clock, 'IN-GAME') +
-      stat(st.weather, 'WEATHER') +
-      stat(st.ghost, 'GHOST PB');
+      stat(st.clock, 'IN-GAME');
     body.appendChild(stats);
 
     // hints that match the actual input device
@@ -318,9 +316,6 @@ export class Menus {
         // while DAY CYCLE animates, the slider's stored value goes stale — show it as AUTO
         body.appendChild(toggleRow('DAY CYCLE', () => s.dayCycle, (v) => { this.store.set('dayCycle', v); this.showSettings(); }));
         body.appendChild(range('TIME OF DAY', 0, 24, 0.25, () => s.dayTime, (v) => this.store.set('dayTime', v), undefined, s.dayCycle ? 'AUTO — DAY CYCLE ON' : undefined));
-        body.appendChild(selectRow('WEATHER', ['AUTO', 'CLEAR', 'RAIN'], () => ['auto', 'clear', 'rain'].indexOf(s.weatherMode), (v) => {
-          this.store.set('weatherMode', (['auto', 'clear', 'rain'] as const)[v]);
-        }));
       }
       if (tab === 'cam') {
         body.appendChild(range('FIELD OF VIEW', 55, 100, 1, () => s.fov, (v) => this.store.set('fov', v)));
@@ -340,7 +335,6 @@ export class Menus {
         body.appendChild(toggleRow('AUTO STEER (AI)', () => s.autoSteer, (v) => this.store.set('autoSteer', v)));
         body.appendChild(toggleRow('AUTO SPEED (CRUISE)', () => s.autoSpeed, (v) => this.store.set('autoSpeed', v)));
         body.appendChild(range('CRUISE TARGET', 40, 200, 5, () => s.cruiseSpeed, (v) => this.store.set('cruiseSpeed', v), (v) => `${Math.round(v)} KM/H`));
-        body.appendChild(range('TRAFFIC', 0, 1, 0.05, () => s.traffic, (v) => this.store.set('traffic', v), undefined, s.traffic < 0.02 ? 'EMPTY ROAD' : undefined));
         // key bindings: tap a row, press a key (ESC cancels)
         const note = el('div', 'wd-note', this.listenBind
           ? 'PRESS A KEY NOW · ESC CANCELS'

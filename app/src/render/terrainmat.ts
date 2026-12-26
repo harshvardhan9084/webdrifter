@@ -61,13 +61,10 @@ const DETAIL_GLSL = /* glsl */ `
     n1 = tdNoise(tp * 1.7);
     n2 = tdNoise(tp * 9.0) * hf;
     diffuseColor.rgb *= 0.9 + 0.13 * n1 + 0.1 * (n2 - 0.5);
-    // wet asphalt: darker, rain sheen handled by the dimmer sky itself
-    diffuseColor.rgb *= 1.0 - uWet * 0.34;
   } else if (vSurf < 1.5) {     // lot slab: large patched concrete feel
     n1 = tdFbm(tp * 0.33, TD_OCT - 1);
     n2 = tdNoise(tp * 5.0) * hf;
     diffuseColor.rgb *= 0.9 + 0.15 * n1 + 0.08 * (n2 - 0.5);
-    diffuseColor.rgb *= 1.0 - uWet * 0.30;
   } else if (vSurf < 2.5) {     // dirt / gravel / mountain ground: pebble mottling
     n1 = mix(0.5, tdFbm(tp * 0.8, TD_OCT - 1), mf);
     n2 = tdNoise(tp * 3.2) * hf;
@@ -109,8 +106,6 @@ export function terrainMaterial(tier: TerrainTier): THREE.Material {
   const oct = tier === 0 ? 2 : tier === 1 ? 3 : 4;
 
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWet = { value: 0 };
-    (mat.userData as Record<string, unknown>).uWet = shader.uniforms.uWet;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -135,7 +130,6 @@ vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
 varying float vSurf;
 varying float vRock;
 varying vec3 vWPos;
-uniform float uWet;
 #define TD_OCT ${oct}
 ${NOISE_GLSL}`,
       )

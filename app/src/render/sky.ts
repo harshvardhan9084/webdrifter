@@ -20,7 +20,6 @@ uniform vec3 sunDir;
 uniform float haze;
 uniform float uTime;
 uniform float uDaylight;
-uniform float uOvercast;
 
 float skyHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -48,17 +47,10 @@ float skyFbm(vec2 p) {
 void main() {
   vec3 dir = normalize(vDir);
   float t = clamp(dir.y * 1.4 + 0.12, 0.0, 1.0);
-  // overcast washes the gradient toward a flat gray ceiling — sky reads as
-  // one system with the fog/lights the game dims in step
-  vec3 ocGray = vec3(0.52, 0.55, 0.60);
-  vec3 ocGrayTop = vec3(0.30, 0.33, 0.38);
-  vec3 top2 = mix(topColor, ocGrayTop, uOvercast);
-  vec3 hor2 = mix(horizonColor, ocGray, uOvercast);
-  vec3 col = mix(hor2, top2, pow(t, 0.7));
+  vec3 col = mix(horizonColor, topColor, pow(t, 0.7));
   float sun = max(dot(dir, normalize(sunDir)), 0.0);
-  float sunVis = 1.0 - uOvercast * 0.92;              // sun blots out under cloud
-  col += sunColor * pow(sun, 220.0) * 2.2 * sunVis;   // disc
-  col += sunColor * pow(sun, 8.0) * 0.28 * haze * sunVis; // glow
+  col += sunColor * pow(sun, 220.0) * 2.2;          // disc
+  col += sunColor * pow(sun, 8.0) * 0.28 * haze;    // glow
   // cloud layer: ray hits a virtual ceiling plane, fbm shapes the cover
   if (dir.y > 0.015) {
     vec2 cp = dir.xz / (dir.y + 0.14) * 1.9;
@@ -69,9 +61,6 @@ void main() {
     float shade = 0.55 + 0.45 * skyNoise(cp * 5.2 + vec2(0.0, uTime * 0.004));
     vec3 cloudCol = mix(vec3(1.02, 1.0, 0.97), sunColor * 1.05, 0.3) * shade;
     cloudCol = mix(cloudCol * 0.22, cloudCol, clamp(uDaylight + 0.15, 0.0, 1.0));
-    // overcast fills the gaps: cover thickens and darkens toward gray slate
-    cl = mix(cl, 0.85, uOvercast * 0.75);
-    cloudCol = mix(cloudCol, vec3(0.34, 0.36, 0.40) * clamp(uDaylight + 0.25, 0.1, 1.0), uOvercast * 0.85);
     col = mix(col, cloudCol, cl * 0.78);
   }
   gl_FragColor = vec4(col, 1.0);
@@ -100,7 +89,6 @@ export class Sky {
         haze: { value: 1 },
         uTime: { value: 0 },
         uDaylight: { value: 1 },
-        uOvercast: { value: 0 },
       },
     });
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), this.mat);
@@ -112,9 +100,8 @@ export class Sky {
     this.ambient = new THREE.HemisphereLight(0xbdd8ff, 0x4a523f, 0.9);
   }
 
-  /** time in hours 0..24; fogTarget color gets synced for seamless horizon.
-      overcast 0..1 grays the sky, dims the sun, lifts ambient flatness. */
-  update(timeHours: number, fog: THREE.Fog | THREE.FogExp2, scene: THREE.Scene, shadowRange: number, overcast = 0) {
+  /** time in hours 0..24; fogTarget color gets synced for seamless horizon */
+  update(timeHours: number, fog: THREE.Fog | THREE.FogExp2, scene: THREE.Scene, shadowRange: number) {
     // sun angle: sunrise 6h, sunset 19h
     const dayT = (timeHours - 6) / 13;              // 0..1 across the day
     const elev = Math.sin(Math.PI * Math.min(1, Math.max(0, dayT)));
@@ -133,23 +120,17 @@ export class Sky {
     this.mat.uniforms.horizonColor.value.copy(horizon);
     this.mat.uniforms.sunColor.value.copy(sunCol);
     this.mat.uniforms.uDaylight.value = this.daylight;
-    this.mat.uniforms.uOvercast.value = overcast;
 
     // lights — directional does the modeling, ambient only lifts the shadows
-    // (a heavy ambient flattens slopes into the melted-plastic look).
-    // Overcast: sun drops to a soft shadowless wash, ambient carries the scene.
+    // (a heavy ambient flattens slopes into the melted-plastic look)
     this.sun.position.copy(dir).multiplyScalar(600);
-    this.sun.intensity = 2.85 * Math.max(0.12, elev) * (1 - 0.68 * overcast);
+    this.sun.intensity = 2.85 * Math.max(0.12, elev);
     this.sun.color.copy(sunCol).lerp(new THREE.Color(0xffffff), 0.55);
-    // night keeps a cool moonlit floor so silhouettes never fully vanish
-    this.ambient.intensity = 0.3 + 0.54 * this.daylight + 0.34 * overcast;
-    this.ambient.color.copy(horizon).lerp(new THREE.Color(this.daylight > 0.2 ? 0xbdd8ff : 0x5a6f95), 0.5);
+    this.ambient.intensity = 0.22 + 0.62 * this.daylight;
+    this.ambient.color.copy(horizon).lerp(new THREE.Color(0xbdd8ff), 0.5);
 
-    // fog matches horizon (overcast desaturates it toward the slate gray)
+    // fog matches horizon
     fog.color.copy(horizon).lerp(top, 0.25);
-    if (overcast > 0.01) {
-      fog.color.lerp(new THREE.Color(0x8e97a3), overcast * 0.65);
-    }
 
     // shadow camera follows origin-ish (game sets position each frame)
     const c = this.sun.shadow.camera as THREE.OrthographicCamera;

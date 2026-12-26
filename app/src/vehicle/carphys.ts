@@ -28,8 +28,6 @@ export interface CarTuning {
   awd: boolean;
   autoGear: boolean;      // false = manual gearbox (E/Q / paddles)
   assist: 0 | 1 | 2;
-  /** wet-road grip loss 0..1 (weather system; tarmac only — 0 = dry) */
-  wet?: number;
 }
 
 export const DEFAULT_TUNING: CarTuning = {
@@ -81,8 +79,6 @@ export interface CarInput {
   throttle: number; brake: number; steer: number; handbrake: boolean;
   clutchKick: boolean;   // Shift+throttle: low-speed torque spike to break traction
   shiftUp: boolean; shiftDown: boolean;
-  /** world-frame external forces (N) — weather gusts. Optional: tests omit. */
-  extFX?: number; extFZ?: number;
 }
 
 // ---- constants ----
@@ -316,11 +312,6 @@ export function stepCar(
 
     let mu = (SURF_MU[_g.surf] ?? 1) * tuning.tireGrip * tire.mu0;
     if (input.handbrake && !wp.front) mu *= 0.8;
-    // wet tarmac: the weather system soaks the road — grip falls off but the
-    // shoulder gravel keeps most of its bite (water drains off-road)
-    if (_g.surf <= 1 && (tuning.wet ?? 0) > 0) {
-      mu *= 1 - 0.24 * (tuning.wet ?? 0);
-    }
 
     tireForces(alpha, kappa, fz, mu, tire, _tf);
     w.slipAngle = alpha;
@@ -390,11 +381,6 @@ export function stepCar(
     fWX -= (car.vx / car.speed) * drag;
     fWZ -= (car.vz / car.speed) * drag;
   }
-
-  // external world-frame forces (weather gusts) — small, but they push the
-  // body around in rain and make the overcast air feel alive
-  fWX += input.extFX ?? 0;
-  fWZ += input.extFZ ?? 0;
 
   // ---------------- off-road rolling resistance ----------------
   // grass/dirt drag the body down hard — crossing a field must feel SLOW

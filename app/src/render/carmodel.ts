@@ -13,12 +13,6 @@ export interface CarVisual {
   setPaint(hex: number): void;
   /** headlight look: bright warm lenses at night, dim glass by day */
   setHeadlights(on: boolean): void;
-  /** brake disc glow 0..1 — hard braking from speed makes the rotors shine */
-  setBrakeGlow(v: number): void;
-  /** headlight BEAM 0..1: real spotlight + additive ground pool for night runs */
-  setBeam(v: number): void;
-  /** exhaust backfire flame quads (game times the ~90 ms flash) */
-  flashExhaust(on: boolean): void;
 }
 
 function box(w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material): THREE.Mesh {
@@ -108,8 +102,7 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
 
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.92 });
   const rimMat = new THREE.MeshStandardMaterial({ color: 0xd6dae2, metalness: 0.7, roughness: 0.3 });
-  // brake discs glow hot orange under hard braking (emissive driven per frame)
-  const discMat = new THREE.MeshStandardMaterial({ color: 0x3a3d44, metalness: 0.5, roughness: 0.55, emissive: 0xff5a18, emissiveIntensity: 0 });
+  const discMat = new THREE.MeshStandardMaterial({ color: 0x3a3d44, metalness: 0.5, roughness: 0.55 });
 
   const POS = [
     [1.22, 0.87], [1.22, -0.87], [-1.38, 0.83], [-1.38, -0.83],
@@ -140,57 +133,6 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
     group.add(wg);
   }
 
-  // ---- night beam: ONE spotlight (intensity-driven, always in the graph so
-  // toggling never recompiles materials) + an additive ground pool so even
-  // the FLAT material tier reads headlights ----
-  const beam = new THREE.SpotLight(0xffeecb, 0, 85, 0.62, 0.75, 1.55);
-  beam.position.set(2.1, 0.72, 0);
-  const beamTarget = new THREE.Object3D();
-  beamTarget.position.set(34, -1.6, 0);
-  beam.target = beamTarget;
-  beam.castShadow = false;
-  group.add(beam, beamTarget);
-
-  const poolMat = new THREE.MeshBasicMaterial({
-    color: 0xffedbe, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false,
-  });
-  // radial falloff texture so the pool reads as light, not a beige rug
-  {
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = 128;
-    const g2 = cv.getContext('2d')!;
-    const grad = g2.createRadialGradient(64, 64, 4, 64, 64, 64);
-    grad.addColorStop(0, 'rgba(255,255,255,0.85)');
-    grad.addColorStop(0.55, 'rgba(255,255,255,0.32)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g2.fillStyle = grad;
-    g2.fillRect(0, 0, 128, 128);
-    const tex = new THREE.CanvasTexture(cv);
-    poolMat.map = tex;
-    poolMat.alphaMap = tex;
-  }
-  const pool = new THREE.Mesh(new THREE.PlaneGeometry(15, 8.5), poolMat);
-  pool.rotation.x = -Math.PI / 2;
-  pool.position.set(7.4, -0.28, 0);
-  pool.renderOrder = 2;
-  group.add(pool);
-
-  // ---- exhaust backfire flames (additive quads behind the tips) ----
-  const flameMat = new THREE.MeshBasicMaterial({
-    color: 0xffa640, transparent: true, opacity: 0.9,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
-  });
-  const flames: THREE.Mesh[] = [];
-  for (const s of [0.45, -0.45]) {
-    const fl = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.28), flameMat);
-    fl.rotation.y = Math.PI / 2;
-    fl.position.set(-2.34, 0.36, s);
-    fl.visible = false;
-    flames.push(fl);
-    group.add(fl);
-  }
-
   return {
     group,
     bodyGroup,
@@ -202,16 +144,6 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
     },
     setHeadlights(on: boolean) {
       headMat.color.setHex(on ? 0xfff8dc : 0x3a3d45);
-    },
-    setBrakeGlow(v: number) {
-      discMat.emissiveIntensity = v * 2.4;
-    },
-    setBeam(v: number) {
-      beam.intensity = v * 130;
-      poolMat.opacity = v * 0.09;
-    },
-    flashExhaust(on: boolean) {
-      for (const fl of flames) fl.visible = on;
     },
   };
 }

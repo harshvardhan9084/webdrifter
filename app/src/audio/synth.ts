@@ -18,9 +18,6 @@ export class SynthAudio {
   private tireFilter!: BiquadFilterNode;
   private windGain!: GainNode;
   private windFilter!: BiquadFilterNode;
-  private rainGain!: GainNode;        // weather ambience layer (weather.ts drives)
-  private turboGain!: GainNode;       // spool whine under load
-  private turboFilter!: BiquadFilterNode;
   private started = false;
   private building = false;
   private vol = { master: 0.8, engine: 0.7, tires: 0.8, wind: 0.6 };
@@ -61,8 +58,6 @@ export class SynthAudio {
     this.engineNoiseGain.gain.setTargetAtTime(0, T, 0.07);
     this.tireGain.gain.setTargetAtTime(0, T, 0.05);
     this.windGain.gain.setTargetAtTime(0, T, 0.09);
-    this.rainGain.gain.setTargetAtTime(0, T, 0.3);
-    this.turboGain.gain.setTargetAtTime(0, T, 0.08);
     this.modDepth.gain.setTargetAtTime(0, T, 0.07);
   }
 
@@ -191,39 +186,6 @@ export class SynthAudio {
       this.windGain.connect(this.master);
       windSrc.start();
 
-      // ---- rain ambience (setRain level from the weather system) ----
-      // white noise through a soft lowpass + a highpass to remove the boom —
-      // reads as rainfall on the roof, not as static hiss
-      this.rainGain = ctx.createGain();
-      this.rainGain.gain.value = 0;
-      const rainLp = ctx.createBiquadFilter();
-      rainLp.type = 'lowpass';
-      rainLp.frequency.value = 2600;
-      const rainHp = ctx.createBiquadFilter();
-      rainHp.type = 'highpass';
-      rainHp.frequency.value = 380;
-      const rainSrc = ctx.createBufferSource();
-      rainSrc.buffer = nbuf; rainSrc.loop = true;
-      rainSrc.connect(rainHp);
-      rainHp.connect(rainLp);
-      rainLp.connect(this.rainGain);
-      this.rainGain.connect(this.master);
-      rainSrc.start();
-
-      // ---- turbo whine: bandpassed noise, rises with load² × rpm² ----
-      this.turboGain = ctx.createGain();
-      this.turboGain.gain.value = 0;
-      this.turboFilter = ctx.createBiquadFilter();
-      this.turboFilter.type = 'bandpass';
-      this.turboFilter.frequency.value = 1800;
-      this.turboFilter.Q.value = 3.5;
-      const turboSrc = ctx.createBufferSource();
-      turboSrc.buffer = nbuf; turboSrc.loop = true;
-      turboSrc.connect(this.turboFilter);
-      this.turboFilter.connect(this.turboGain);
-      this.turboGain.connect(this.master);
-      turboSrc.start();
-
       this.started = true;
     } catch {
       this.started = false;
@@ -279,83 +241,12 @@ export class SynthAudio {
     ramp(this.windGain.gain, w * 0.24 * this.vol.wind, 0.12);
     ramp(this.windFilter.frequency, 240 + speed * 13, 0.12);
 
-    // turbo: only spools under real load at real rpm — a rising shimmer that
-    // answers the throttle, never a constant whistle
-    const spool = load * load * rpmNorm * rpmNorm;
-    ramp(this.turboGain.gain, Math.min(0.05, spool * 0.05) * this.vol.engine, 0.09);
-    ramp(this.turboFilter.frequency, 1300 + rpmNorm * 2700, 0.09);
-
     // suspension thump on hard landings
     this.thumpTimer -= dt;
     if (suspImpact > 0.55 && grounded && this.thumpTimer <= 0 && this.noiseBuf !== null) {
       this.thumpTimer = 0.25;
       this.thump(Math.min(1, suspImpact));
     }
-  }
-
-  /** rain ambience level 0..1 (weather system drives it) */
-  setRain(level: number) {
-    if (!this.started || !this.ctx) return;
-    this.rainGain.gain.setTargetAtTime(level * 0.16 * this.vol.wind, this.ctx.currentTime, 0.5);
-  }
-
-  /** exhaust backfire pop: filtered noise crack + a low body pulse. Plays on
-      throttle lift at high rpm — drift-culture flavor, never machine-gun. */
-  pop() {
-    if (!this.started || !this.ctx || this.noiseBuf === null) return;
-    const ctx = this.ctx;
-    const T = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    const f = ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.value = 320;
-    f.Q.value = 1.1;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.34, T);
-    g.gain.exponentialRampToValueAtTime(0.001, T + 0.09);
-    src.connect(f); f.connect(g); g.connect(this.master);
-    src.start(T, Math.random() * 0.8, 0.1);
-    const o = ctx.createOscillator();
-    const og = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(88, T);
-    o.frequency.exponentialRampToValueAtTime(42, T + 0.08);
-    og.gain.setValueAtTime(0.18, T);
-    og.gain.exponentialRampToValueAtTime(0.001, T + 0.1);
-    o.connect(og); og.connect(this.master);
-    o.start(T); o.stop(T + 0.11);
-  }
-
-  /** distant thunder roll: layered low sines + rumbling noise, 1.4 s swell */
-  thunder() {
-    if (!this.started || !this.ctx || this.noiseBuf === null) return;
-    const ctx = this.ctx;
-    const T = ctx.currentTime;
-    const o1 = ctx.createOscillator();
-    const o2 = ctx.createOscillator();
-    const g = ctx.createGain();
-    o1.type = 'sine'; o2.type = 'sine';
-    o1.frequency.setValueAtTime(58, T);
-    o1.frequency.exponentialRampToValueAtTime(30, T + 1.3);
-    o2.frequency.setValueAtTime(43, T);
-    o2.frequency.exponentialRampToValueAtTime(24, T + 1.3);
-    g.gain.setValueAtTime(0.0001, T);
-    g.gain.exponentialRampToValueAtTime(0.16, T + 0.28);
-    g.gain.exponentialRampToValueAtTime(0.001, T + 1.45);
-    o1.connect(g); o2.connect(g);
-    const n = ctx.createBufferSource();
-    n.buffer = this.noiseBuf;
-    const nf = ctx.createBiquadFilter();
-    nf.type = 'lowpass'; nf.frequency.value = 160;
-    const ng = ctx.createGain();
-    ng.gain.setValueAtTime(0.0001, T);
-    ng.gain.exponentialRampToValueAtTime(0.12, T + 0.35);
-    ng.gain.exponentialRampToValueAtTime(0.001, T + 1.5);
-    n.connect(nf); nf.connect(ng); ng.connect(this.master);
-    o1.connect(g); o2.connect(g); g.connect(this.master);
-    o1.start(T); o2.start(T); n.start(T);
-    o1.stop(T + 1.5); o2.stop(T + 1.5); n.stop(T + 1.6);
   }
 
   thump(strength: number) {
