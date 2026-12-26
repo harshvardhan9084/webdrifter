@@ -55,6 +55,9 @@ export interface Settings {
   showFps: boolean;
   showTelemetry: boolean;
   autoGear: boolean;
+  // world simulation
+  traffic: number;           // 0..1 density — AI cars on the endless road
+  weatherMode: 'auto' | 'clear' | 'rain';
   // driver assistance
   autoSteer: boolean;      // AI steers along the road ahead
   autoSpeed: boolean;      // cruise control holds cruiseSpeed
@@ -108,6 +111,8 @@ export const DEFAULTS: Settings = {
   showFps: true,
   showTelemetry: false,
   autoGear: true,
+  traffic: 0.55,
+  weatherMode: 'auto',
   autoSteer: false,
   autoSpeed: false,
   cruiseSpeed: 80,
@@ -179,6 +184,7 @@ export function deviceDefaults(): Settings {
     // phone / weak device: start conservative, benchmark+governor refine
     Object.assign(s, PRESETS.off, { preset: 'off' as Preset, steerScheme: 'buttons' as SteerScheme });
     s.fov = 78;
+    s.traffic = 0.3;     // weaker devices still get a living road, just sparser
   }
   return s;
 }

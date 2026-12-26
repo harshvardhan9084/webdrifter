@@ -18,6 +18,8 @@ import { computeAuto, makeAutoState } from '../vehicle/autopilot';
 import { buildCar, CarVisual } from '../render/carmodel';
 import { Sky } from '../render/sky';
 import { terrainMaterial } from '../render/terrainmat';
+import { Weather, RainFX } from '../render/weather';
+import { Traffic } from '../world/traffic';
 import { PostFX } from '../render/postfx';
 import { SkidMarks } from '../render/skids';
 import { Particles } from '../render/particles';
@@ -29,6 +31,7 @@ import { TopBar } from '../ui/topbar';
 import { Menus, MenuCallbacks } from '../ui/menus';
 import { Telemetry } from '../ui/telemetry';
 import { DriftScoring } from './scoring';
+import { GhostRecorder, GhostPlayer } from './ghost';
 
 type BootProgress = (frac: number, msg: string) => void;
 
@@ -48,6 +51,12 @@ export class Game {
   chunks: ChunkManager;
   markings: RoadMarkings;
   props: Props;
+  weather = new Weather();
+  rainFX = new RainFX();
+  traffic: Traffic;
+  ghostRec = new GhostRecorder();
+  ghostPlay = new GhostPlayer();
+  private ghostMesh: THREE.Group;
   // vehicle
   car: CarState;
   tuning: CarTuning = { ...DEFAULT_TUNING };
@@ -89,6 +98,10 @@ export class Game {
   private bench: { t: number; sum: number; n: number } | null = null;
   private time = 0;
   private dayTime: number;
+  private prevThrottle = 0;   // backfire detector (throttle lift at high rpm)
+  private backfireT = 0;      // flame-quad flash timer
+  private backfireCool = 0;   // min spacing between pops
+  private trafficBuf: number[] = []; // traffic collider scratch
   private touchDevice = isTouchDevice();
   private odo = 0;              // session odometer (meters)
   private topKmh = 0;           // session top speed (km/h) — pause menu bragging rights
@@ -144,6 +157,22 @@ export class Game {
 
     this.props = new Props(this.world, settings.data.vegetation);
     this.scene.add(this.props.group);
+
+    // ---- ADVANCED PASS systems ----
+    this.scene.add(this.rainFX.points);
+    this.traffic = new Traffic(this.world.path, Math.round(settings.data.traffic * 5));
+    this.scene.add(this.traffic.group);
+    // ghost car: translucent recolor of the player model, no shadows
+    const ghostVis = buildCar(0x9fdcff);
+    const ghostMat = new THREE.MeshBasicMaterial({ color: 0x9fdcff, transparent: true, opacity: 0.28, depthWrite: false });
+    ghostVis.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) { m.material = ghostMat; m.castShadow = false; m.receiveShadow = false; }
+    });
+    this.ghostMesh = ghostVis.group;
+    this.ghostMesh.visible = false;
+    this.scene.add(this.ghostMesh);
+    this.ghostPlay.load();
 
     // effects (were built but never attached to the scene)
     this.scene.add(this.skids.mesh);
@@ -228,6 +257,8 @@ export class Game {
           clock: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
           topKmh: Math.round(this.topKmh),
           auto: this.lastAutoMode,
+          weather: this.weather.label(),
+          ghost: this.ghostPlay.hasGhost() && this.lap.best > 0 ? fmtTime(this.lap.best) : '--',
         };
       },
     };
@@ -404,6 +435,10 @@ export class Game {
       }
     }
     this.dayTime = s.dayTime;
+    // world simulation
+    this.weather.mode = s.weatherMode;
+    const tCount = Math.round(s.traffic * 5);
+    if (this.traffic.count !== tCount) this.traffic.setCount(tCount);
     this.hud.setMinimapSegs(this.segsForMinimap());
   }
 
@@ -416,6 +451,8 @@ export class Game {
     const obs = this.obsBuf;
     obs.length = 0;
     this.props.collectObstacles(car.x, car.z, 3.4, obs);
+    // traffic is solid too — same circle pushout, same thump
+    this.traffic.collectCircles(car.x, car.z, 3.4, obs);
     for (let i = 0; i + 2 < obs.length; i += 3) {
       const ox = obs[i], oz = obs[i + 1], orad = obs[i + 2];
       const R = orad + 0.9;                       // car half-width
@@ -514,6 +551,24 @@ export class Game {
     out.h = tx + tz <= 1
       ? c[0] + (c[2] - c[0]) * tz + (c[1] - c[0]) * tx
       : c[3] + (c[2] - c[3]) * (1 - tx) + (c[1] - c[3]) * (1 - tz);
+  }
+
+  /** terrain shader's uWet uniform (undefined until the material compiles) */
+  private terrainWet: { value: number } | null = null;
+  private terrainMatRef: THREE.Material | null = null;
+
+  private terrainMaterial_wetUniform(): { value: number } | null {
+    // applySettings swaps materials on preset change; cache the uniform ref
+    const mat = this.chunks.material as THREE.Material | null;
+    if (mat !== this.terrainMatRef) {
+      this.terrainMatRef = mat;
+      this.terrainWet = null;
+    }
+    if (!this.terrainWet && mat) {
+      const u = (mat.userData as Record<string, unknown>).uWet as { value: number } | undefined;
+      if (u) this.terrainWet = u;
+    }
+    return this.terrainWet;
   }
 
   private applyPixelRatio() {
@@ -622,6 +677,7 @@ export class Game {
       }
       this.lap.active = true;
       this.lap.current = 0;
+      this.ghostRec.start();   // ghost recording rides the lap timer
       // visible start/finish line across the road
       const o = { h: 0, surf: 0 };
       this.world.ground(this.lap.startX, this.lap.startZ, o);
@@ -700,7 +756,10 @@ export class Game {
     // re-arm the lap timer when restarting ON the circuit (used to disarm it)
     const onCircuit = this.currentZone === 3;
     this.lap.active = onCircuit;
-    if (onCircuit) this.lap.current = 0;
+    if (onCircuit) {
+      this.lap.current = 0;
+      this.ghostRec.start();
+    }
     this.respawn();
     this.touch?.setVisible(true);
   }
@@ -767,6 +826,10 @@ export class Game {
     ci.clutchKick = fc ? false : inp.clutchKick;
     ci.shiftUp = inp.shiftUp;
     ci.shiftDown = inp.shiftDown;
+    // weather: gusts shove the body (world-frame force), wet tarmac cuts grip
+    ci.extFX = this.weather.gustFX;
+    ci.extFZ = this.weather.gustFZ;
+    this.tuning.wet = this.weather.wet;
     // autopilot fills in whenever the driver leaves that axis untouched
     if (this.auto.active && !fc) {
       const s = this.settings.data;
@@ -809,6 +872,23 @@ export class Game {
     if (prevGear !== this.car.gear) this.audio.shiftBlip();
     for (let i = 0; i < 4; i++) this.wheelSpin[i] += this.car.wheels[i].omega * dt;
 
+    // exhaust backfire: throttle LIFT at high rpm occasionally pops — a crack,
+    // a flame quad, a tiny camera kick. Cooldown keeps it culture, not clown.
+    this.backfireCool -= dt;
+    if (this.backfireT > 0) {
+      this.backfireT -= dt;
+      if (this.backfireT <= 0) this.carVisual.flashExhaust(false);
+    }
+    if (this.prevThrottle > 0.45 && ci.throttle < 0.08 && this.car.rpm > 5600
+        && this.backfireCool <= 0 && Math.random() < 0.55) {
+      this.backfireCool = 1.1;
+      this.backfireT = 0.09;
+      this.carVisual.flashExhaust(true);
+      this.audio.pop();
+      this.rig.kick(0.06);
+    }
+    this.prevThrottle = ci.throttle;
+
     // skid marks + particles
     const slipStrong = Math.max(
       Math.abs(this.car.wheels[2].slipAngle), Math.abs(this.car.wheels[3].slipAngle),
@@ -849,17 +929,29 @@ export class Game {
     const offRoad = this.car.wheels[2].surf >= 2 && this.car.wheels[3].surf >= 2;
     this.scoring.update(dt, this.car.drifting, this.car.speed, this.car.driftAngleDeg, offRoad);
 
-    // lap timer (circuit) — must cross the line in the recorded direction
+    // lap timer (circuit) — must cross the line in the recorded direction.
+    // The ghost recorder rides the same timer: a completed lap that beats the
+    // PB becomes the new ghost (deterministic circuit → ghosts persist). 
     if (this.lap.active) {
       this.lap.current += dt;
+      this.ghostRec.add(dt, this.car.x, this.car.y, this.car.z, this.car.yaw);
       const near = Math.hypot(this.car.x - this.lap.startX, this.car.z - this.lap.startZ);
       const forward = (Math.cos(this.car.yaw) * this.lap.dirX + Math.sin(this.car.yaw) * this.lap.dirZ) > 0.15;
       if (near < 10 && forward && this.lap.current > this.lap.minTime) {
         this.lap.last = this.lap.current;
-        if (this.lap.best <= 0 || this.lap.current < this.lap.best) {
+        const isPB = this.lap.best <= 0 || this.lap.current < this.lap.best;
+        if (isPB) {
           this.lap.best = this.lap.current;
           try { localStorage.setItem(LAP_KEY, String(this.lap.best)); } catch { /* ignore */ }
+          const rec = this.ghostRec.finish();
+          if (rec && GhostPlayer.save(rec)) {
+            this.ghostPlay.load();
+            this.hud.toast(`NEW GHOST — RACE YOUR ${fmtTime(this.lap.current)} PB`, 3600);
+          }
+        } else {
+          this.ghostRec.stop();
         }
+        this.ghostRec.start();          // the next lap starts recording now
         this.lap.current = 0;
         this.hud.toast(`LAP ${fmtTime(this.lap.last)}`);
         this.audio.bankJingle();
@@ -909,12 +1001,30 @@ export class Game {
     if (s.dayCycle && !this.paused) {
       this.dayTime = (this.dayTime + dt * 0.02) % 24;
     }
-    this.sky.update(this.dayTime, this.fog, this.scene, [0, 90, 160, 260][s.shadows]);
+    // weather simulation runs even while paused (cheap) so the sky never
+    // freezes mid-transition; its AUDIO/physics effects are gated elsewhere
+    this.weather.update(dt);
+    if (this.weather.event) {
+      if (this.weather.event === 'THUNDER') {
+        if (!this.paused) this.audio.thunder();
+      } else if (!this.paused) {
+        this.hud.toast(this.weather.event, 3000);
+      }
+      this.weather.event = null;
+    }
+    this.sky.update(this.dayTime, this.fog, this.scene, [0, 90, 160, 260][s.shadows], this.weather.overcast);
     this.sky.tick(dt);
     this.sky.sun.position.add(_tmp.set(this.car.x, 0, this.car.z));
     this.sky.sun.target.position.set(this.car.x, 0, this.car.z);
     this.sky.sun.target.updateMatrixWorld();
     this.sky.follow(this.car.x, this.car.z);
+    // fog thickens under cloud/rain — the atmosphere reads as ONE system
+    this.fog.density = (1.35 / s.fogDistance) * (1 + 0.22 * this.weather.overcast + 0.5 * this.weather.rain);
+    // wet road shading (terrain shader uniform; 0 until the material compiles)
+    const wetU = this.terrainMaterial_wetUniform();
+    if (wetU) wetU.value = this.weather.wet;
+    // rain streaks follow the camera
+    this.rainFX.update(dt, this.weather.rain, this.camera.position.x, this.camera.position.y, this.camera.position.z, this.weather.gustFX, this.weather.gustFZ);
 
     // car visuals
     this.updateCarVisual(false);
@@ -947,6 +1057,22 @@ export class Game {
     this.chunks.update(this.car.x, this.car.z, viewDist, s.terrainLod);
     // lane paint follows the live chunk set (one overlay built per frame max)
     this.markings.update(this.chunks.keys());
+    // traffic lives and dies with the player (recycles around them)
+    if (!this.paused && !this.photoMode) {
+      this.traffic.update(dt, this.car.x, this.car.z);
+      this.traffic.setNight(this.sky.daylight < 0.4);
+    }
+    // ghost car replays the best circuit lap alongside the player
+    if (this.lap.active && this.ghostPlay.loaded) {
+      const gp = this.ghostPlay.sample(this.lap.current);
+      this.ghostMesh.visible = gp !== null;
+      if (gp) {
+        this.ghostMesh.position.set(gp.x, gp.y + 0.02, gp.z);
+        this.ghostMesh.rotation.y = -gp.yaw;
+      }
+    } else {
+      this.ghostMesh.visible = false;
+    }
     // vegetation rebuilds are TIME-SLICED: rebuildAround() only stages the
     // job, tick() spends ~2.5 ms per frame placing instances. The old single
     // ~7k-ground-query rebuild hitched the main thread every 0.35 s while
@@ -982,6 +1108,7 @@ export class Game {
       const suspImpact = Math.max(0, -this.car.vy);
       this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact);
       this.audio.setHorn(inp.horn);
+      this.audio.setRain(this.weather.rain);
     }
     // sound self-heal: some browsers kill or never-start the context outside
     // gestures (strict autoplay, iOS media interruptions, device swaps). Every
@@ -1096,6 +1223,12 @@ export class Game {
     // brake lights
     const braking = this.carInput.brake > 0.15 || this.carInput.handbrake;
     (this.carVisual.brakeLights.material as THREE.MeshBasicMaterial).color.setHex(braking ? 0xff2a1a : 0x330505);
+    // brake disc glow: rotors shine after hard braking from real speed
+    const brakeGlow = clamp(this.carInput.brake * clamp((car.speed * 3.6 - 40) / 70, 0, 1), 0, 1);
+    this.carVisual.setBrakeGlow(brakeGlow);
+    // headlight BEAM: ramps in as dusk falls; pool+spot driven by one scalar
+    const night01 = clamp((0.45 - this.sky.daylight) / 0.45, 0, 1);
+    this.carVisual.setBeam(night01);
     // headlights: bright lenses after dusk (brake lights were already wired)
     this.carVisual.setHeadlights(this.sky.daylight < 0.4);
   }
