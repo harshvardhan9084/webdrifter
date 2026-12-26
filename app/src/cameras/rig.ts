@@ -112,9 +112,22 @@ export class CameraRig {
         this.pos.x = damp(this.pos.x, tx, lambda, dt);
         this.pos.y = damp(this.pos.y, ty, 6.5, dt);
         this.pos.z = damp(this.pos.z, tz, lambda, dt);
-        _look.set(car.x + car.vx * 0.18, car.y + 0.85, car.z + car.vz * 0.18);
+        // drift framing: look INTO the slide. The base look rides the velocity
+        // vector; on top of that the target shifts toward the tail's direction
+        // (perpendicular of heading, scaled by slip angle) so a drift keeps the
+        // counter-steer and the slide direction both in frame instead of
+        // pointing the camera at the road ahead while the car goes sideways.
+        const slipRaw = Math.atan2(car.vz, car.vx) - car.yaw;
+        const slip = Math.atan2(Math.sin(slipRaw), Math.cos(slipRaw));
+        const drift01 = Math.min(1, Math.abs(car.driftAngleDeg) / 35);
+        const frameK = 2.4 * drift01;
+        _look.set(
+          car.x + car.vx * 0.18 - Math.sin(car.yaw) * slip * frameK,
+          car.y + 0.85,
+          car.z + car.vz * 0.18 + Math.cos(car.yaw) * slip * frameK,
+        );
         this.lookAt.lerp(_look, 1 - Math.exp(-9 * dt));
-        if (this.fovBoost) wantFov = baseFov + clamp(speed * 0.20, 0, 9);
+        if (this.fovBoost) wantFov = baseFov + clamp(speed * 0.20, 0, 9) + drift01 * 2.5;
         break;
       }
       case 'hood': {

@@ -13,6 +13,8 @@ export interface CarVisual {
   setPaint(hex: number): void;
   /** headlight look: bright warm lenses at night, dim glass by day */
   setHeadlights(on: boolean): void;
+  /** white reverse lamps when the gearbox is in R */
+  setReversing(on: boolean): void;
 }
 
 function box(w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material): THREE.Mesh {
@@ -89,6 +91,9 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
   const headLights = box(0.06, 0.1, 1.44, 2.26, 0.62, 0, headMat);
   bodyGroup.add(headLights);
   bodyGroup.add(box(0.05, 0.05, 1.2, 2.27, 0.5, 0, darkMat));   // DRL trim
+  const revMat = new THREE.MeshBasicMaterial({ color: 0x3d4148 });
+  bodyGroup.add(box(0.05, 0.05, 0.22, -2.24, 0.5, 0.62, revMat)); // reverse L
+  bodyGroup.add(box(0.05, 0.05, 0.22, -2.24, 0.5, -0.62, revMat)); // reverse R
 
   // ---- wheels: torus tire + spoked rim + brake disc, hub axis = local +Z ----
   const wheels: THREE.Group[] = [];
@@ -144,6 +149,9 @@ export function buildCar(paintHex = 0xe8542f): CarVisual {
     },
     setHeadlights(on: boolean) {
       headMat.color.setHex(on ? 0xfff8dc : 0x3a3d45);
+    },
+    setReversing(on: boolean) {
+      revMat.color.setHex(on ? 0xffffff : 0x3d4148);
     },
   };
 }

@@ -323,7 +323,7 @@ export class Game {
     this.resize();
 
     this.applySettings(null);
-    this.updateCarVisual(true);
+    this.updateCarVisual(0.016, true);
     // any settings change (UI or programmatic) re-applies live
     this.settings.onChange.push((_s, key) => this.applySettings(key as string));
     onBoot(0.9, 'CALIBRATING');
@@ -917,7 +917,7 @@ export class Game {
     this.sky.follow(this.car.x, this.car.z);
 
     // car visuals
-    this.updateCarVisual(false);
+    this.updateCarVisual(dt, false);
 
     // camera
     this.input.freeCamActive = this.rig.mode === 'free';
@@ -980,7 +980,8 @@ export class Game {
         Math.abs(this.car.wheels[3].slipAngle) + Math.abs(this.car.wheels[3].slipRatio) * 0.6,
       );
       const suspImpact = Math.max(0, -this.car.vy);
-      this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact);
+      const surfId = Math.max(this.car.wheels[2].surf, this.car.wheels[3].surf);
+      this.audio.update(dt, rpmNorm, this.car.engineLoad, rearSlip, this.car.speed, this.car.offRoad, !this.car.airborne, suspImpact, surfId);
       this.audio.setHorn(inp.horn);
     }
     // sound self-heal: some browsers kill or never-start the context outside
@@ -1074,7 +1075,11 @@ export class Game {
     }
   }
 
-  private updateCarVisual(_force: boolean) {
+  private bounceY = 0;    // suspension bounce overlay (meters, settles to 0)
+  private bounceV = 0;
+  private prevVy = 0;
+
+  private updateCarVisual(dt: number, _force: boolean) {
     const car = this.car;
     const g = this.carVisual.group;
     g.position.set(car.x, car.y, car.z);
@@ -1085,6 +1090,16 @@ export class Game {
     // rotation.z = pitch (around left axis Z? local left is +Z) — pitch nose-up rotates around local left axis (Z) negatively.
     this.carVisual.bodyGroup.rotation.z = car.pitch;
     this.carVisual.bodyGroup.rotation.x = car.roll;
+    // suspension bounce overlay: a landing compresses the body onto its
+    // springs and settles with a soft overshoot — physics pitch/roll alone
+    // read as rigid. Underdamped spring on a vertical offset, zero at rest.
+    if (!car.airborne && this.prevVy < -3.2) {
+      this.bounceV -= Math.min(2.2, -this.prevVy) * 0.16;
+    }
+    this.prevVy = car.vy;
+    this.bounceV += (-this.bounceY * 210 - this.bounceV * 13) * dt;
+    this.bounceY = Math.max(-0.1, Math.min(0.05, this.bounceY + this.bounceV * dt));
+    this.carVisual.bodyGroup.position.y = this.bounceY;
     // wheels: steer + spin + suspension travel
     for (let i = 0; i < 4; i++) {
       const w = car.wheels[i];
@@ -1096,6 +1111,8 @@ export class Game {
     // brake lights
     const braking = this.carInput.brake > 0.15 || this.carInput.handbrake;
     (this.carVisual.brakeLights.material as THREE.MeshBasicMaterial).color.setHex(braking ? 0xff2a1a : 0x330505);
+    // reverse lamps when the gearbox is in R
+    this.carVisual.setReversing(car.gear === -1);
     // headlights: bright lenses after dusk (brake lights were already wired)
     this.carVisual.setHeadlights(this.sky.daylight < 0.4);
   }

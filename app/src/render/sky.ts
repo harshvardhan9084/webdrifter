@@ -51,6 +51,22 @@ void main() {
   float sun = max(dot(dir, normalize(sunDir)), 0.0);
   col += sunColor * pow(sun, 220.0) * 2.2;          // disc
   col += sunColor * pow(sun, 8.0) * 0.28 * haze;    // glow
+  // stars: 3D hash grid on the view ray — only sky pixels pay for it, and
+  // they fade in with the daylight floor so dusk gets a soft sprinkle first
+  float night = 1.0 - clamp(uDaylight * 1.6, 0.0, 1.0);
+  if (night > 0.01 && dir.y > -0.04) {
+    vec3 sp = dir * 90.0;
+    vec3 cell = floor(sp);
+    float hsh = fract(sin(dot(cell, vec3(12.989, 78.233, 37.719))) * 43758.5453);
+    vec3 fp = fract(sp) - 0.5;
+    float star = smoothstep(0.16, 0.0, length(fp)) * step(0.982, hsh);
+    float tw = 0.55 + 0.45 * sin(uTime * (1.6 + hsh * 2.6) + hsh * 6.28);
+    col += vec3(0.92, 0.95, 1.0) * star * tw * night * smoothstep(-0.02, 0.14, dir.y);
+  }
+  // moon: soft disc parked opposite the sun + a faint halo
+  vec3 md = normalize(-sunDir);
+  float m = max(dot(dir, md), 0.0);
+  col += vec3(0.93, 0.95, 1.04) * (smoothstep(0.99965, 0.99985, m) * 1.5 + pow(m, 90.0) * 0.10) * night;
   // cloud layer: ray hits a virtual ceiling plane, fbm shapes the cover
   if (dir.y > 0.015) {
     vec2 cp = dir.xz / (dir.y + 0.14) * 1.9;

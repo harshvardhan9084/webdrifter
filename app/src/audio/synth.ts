@@ -18,11 +18,14 @@ export class SynthAudio {
   private tireFilter!: BiquadFilterNode;
   private windGain!: GainNode;
   private windFilter!: BiquadFilterNode;
+  private rollGain!: GainNode;      // surface roll: tire/ground texture roar
+  private rollFilter!: BiquadFilterNode;
   private started = false;
   private building = false;
   private vol = { master: 0.8, engine: 0.7, tires: 0.8, wind: 0.6 };
   private thumpTimer = 0;
   private stillT = 0;   // seconds parked with zero throttle — drives the fade to silence
+  private shiftDuck = 0;   // seconds of engine dip left after a gear change
   private hornNodes: { o1: OscillatorNode; o2: OscillatorNode; g: GainNode } | null = null;
   private hornOn = false;
 
@@ -58,6 +61,7 @@ export class SynthAudio {
     this.engineNoiseGain.gain.setTargetAtTime(0, T, 0.07);
     this.tireGain.gain.setTargetAtTime(0, T, 0.05);
     this.windGain.gain.setTargetAtTime(0, T, 0.09);
+    this.rollGain.gain.setTargetAtTime(0, T, 0.08);
     this.modDepth.gain.setTargetAtTime(0, T, 0.07);
   }
 
@@ -186,6 +190,23 @@ export class SynthAudio {
       this.windGain.connect(this.master);
       windSrc.start();
 
+      // ---- surface roll: the low texture roar of tires on ground. Asphalt
+      // hums low, dirt rattles, grass is soft — this layer is what makes the
+      // surface under you FEEL different, not just look different.
+      this.rollGain = ctx.createGain();
+      this.rollGain.gain.value = 0;
+      this.rollFilter = ctx.createBiquadFilter();
+      this.rollFilter.type = 'lowpass';
+      this.rollFilter.frequency.value = 260;
+      this.rollFilter.Q.value = 0.8;
+      const rollSrc = ctx.createBufferSource();
+      rollSrc.buffer = nbuf; rollSrc.loop = true;
+      rollSrc.playbackRate.value = 0.62;   // slower grain reads as ground, not hiss
+      rollSrc.connect(this.rollFilter);
+      this.rollFilter.connect(this.rollGain);
+      this.rollGain.connect(this.master);
+      rollSrc.start();
+
       this.started = true;
     } catch {
       this.started = false;
@@ -197,8 +218,9 @@ export class SynthAudio {
 
   private noiseBuf: AudioBuffer | null = null;
 
-  /** per-frame parameter update */
-  update(dt: number, rpmNorm: number, load: number, tireSlip: number, speed: number, offRoad: boolean, grounded: boolean, suspImpact: number) {
+  /** per-frame parameter update. surfId: ground type under the driven wheels
+      (0 asphalt / 1 lot / 2 dirt / 3 grass) — drives the surface roll layer */
+  update(dt: number, rpmNorm: number, load: number, tireSlip: number, speed: number, offRoad: boolean, grounded: boolean, suspImpact: number, surfId = 0) {
     if (!this.started || !this.ctx) return;
     const T = this.ctx.currentTime;
     const ramp = (p: AudioParam, v: number, tc = 0.045) => p.setTargetAtTime(v, T, tc);
@@ -217,12 +239,17 @@ export class SynthAudio {
     this.stillT = still ? this.stillT + dt : 0;
     const p = Math.min(1, Math.max(0, (this.stillT - 1.2) / 1.2));
     const parkFade = 1 - p * p * (3 - 2 * p);
+    // gear-change dip: a real upshift drops torque for a beat. shiftBlip()
+    // arms the timer; here the engine bus sags ~35% while it runs — the
+    // mechanical 'shift' feel on top of the rpm drop the gearbox already does
+    this.shiftDuck = Math.max(0, this.shiftDuck - dt);
+    const shiftCut = this.shiftDuck > 0 ? 0.65 : 1.0;
     // firing pulse at half crank freq; deeper with load — mechanical, not creepy
     ramp(this.modOsc.frequency, Math.max(8, f * 0.5), 0.03);
     ramp(this.modDepth.gain, (0.04 + load * 0.08) * parkFade, 0.05);
     // idle was a 0.15 drone forever — a real idle is a murmur; overall level
     // down ~25%: the saw stack pushed into a bright filter read as a buzzsaw
-    const eVol = (0.09 + 0.42 * load * rpmNorm * 1.25) * this.vol.engine * parkFade;
+    const eVol = (0.09 + 0.42 * load * rpmNorm * 1.25) * this.vol.engine * parkFade * shiftCut;
     ramp(this.engineGain.gain, Math.min(0.42, eVol));
     // filter ceiling down: 700+2600*rpm opened to ~4.3 kHz at redline — all
     // the harsh harmonics at once. 620+1500*rpm keeps the tone, drops the needle.
@@ -240,6 +267,14 @@ export class SynthAudio {
     const w = Math.min(1, (speed / 55) ** 2);
     ramp(this.windGain.gain, w * 0.24 * this.vol.wind, 0.12);
     ramp(this.windFilter.frequency, 240 + speed * 13, 0.12);
+
+    // surface roll: level tracks speed, tone tracks the ground. Dirt carries
+    // grit (brighter, louder), grass is muffled soft, asphalt is a low hum.
+    const rw = Math.min(1, speed / 26);
+    const asphaltish = surfId < 2;
+    const rollLvl = asphaltish ? 0.05 : surfId === 2 ? 0.11 : 0.075;
+    ramp(this.rollGain.gain, rw * rollLvl * this.vol.tires, 0.14);
+    ramp(this.rollFilter.frequency, (asphaltish ? 210 : surfId === 2 ? 520 : 330) + speed * 2.6, 0.16);
 
     // suspension thump on hard landings
     this.thumpTimer -= dt;
@@ -291,17 +326,36 @@ export class SynthAudio {
     }
   }
 
+  /** gear change: a mechanical shift, not a UI beep. Two parts —
+      a damped noise burst through a falling bandpass (the synchro mesh),
+      a low sine thump (the driveline taking up lash), and the engine bus
+      sags for a beat (handled by shiftDuck in update()). */
   shiftBlip() {
     if (!this.started || !this.ctx) return;
     const ctx = this.ctx;
+    const T = ctx.currentTime;
+    const burst = ctx.createBufferSource();
+    if (this.noiseBuf) burst.buffer = this.noiseBuf;
+    const bf = ctx.createBiquadFilter();
+    bf.type = 'bandpass';
+    bf.Q.value = 1.4;
+    bf.frequency.setValueAtTime(1350, T);
+    bf.frequency.exponentialRampToValueAtTime(420, T + 0.09);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.16, T);
+    bg.gain.exponentialRampToValueAtTime(0.001, T + 0.1);
+    burst.connect(bf); bf.connect(bg); bg.connect(this.master);
+    burst.start(T); burst.stop(T + 0.12);
     const o = ctx.createOscillator();
     const g = ctx.createGain();
-    o.type = 'triangle';
-    o.frequency.value = 980;
-    g.gain.value = 0.07;
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
+    o.type = 'sine';
+    o.frequency.setValueAtTime(190, T);
+    o.frequency.exponentialRampToValueAtTime(72, T + 0.09);
+    g.gain.setValueAtTime(0.14, T);
+    g.gain.exponentialRampToValueAtTime(0.001, T + 0.11);
     o.connect(g); g.connect(this.master);
-    o.start(); o.stop(ctx.currentTime + 0.08);
+    o.start(T); o.stop(T + 0.13);
+    this.shiftDuck = 0.14;
   }
 
   bankJingle() {
